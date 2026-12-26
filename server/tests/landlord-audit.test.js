@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
-const {service,sleep}=require('./helpers/service');
+const {service}=require('./helpers/service');
 const {StateStore,validate}=require('../runtime/state-store');
 const {Tables}=require('../runtime/tables');
 const game=require('../games/doudizhu');
@@ -31,7 +31,8 @@ test('requests commit before acknowledgement; duplicates, stale moves and confli
 test('all-offline host departure recovers a host; occupied seats remain unavailable; concurrent vacancy claim has one winner',async()=>{
  const s=await service();try{
   const {players,room,views}=await table(s),[a,b,c]=players;
-  b.ws.close();c.ws.close();await sleep(70);
+  b.ws.close();c.ws.close();
+  await a.wait('player_left', m => m.players.filter(p => !p.online).length === 2);
   await a.call('leave_room');await a.wait('left_room');
   const b2=await s.client();await b2.call('identify',{identityToken:b.identity.identityToken});await b2.wait('identified');await b2.call('join_room',{roomId:room.roomId});const resumed=await b2.wait('room_joined');
   assert.equal(resumed.players.find(p=>p.index===1).isHost,true);assert.equal(resumed.playerIndex,1);assert.deepEqual(resumed.state.hands[1],views[1].state.hands[1]);

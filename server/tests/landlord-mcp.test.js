@@ -1,13 +1,13 @@
 // Modified 2026-11-12: local ordinary-player MCP integration.
-const test=require('node:test'),assert=require('node:assert/strict'),{spawn}=require('node:child_process'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const test=require('node:test'),assert=require('node:assert/strict'),{spawn}=require('node:child_process'),path=require('node:path');
+const {service,sleep}=require('./helpers/service');
 const req=require('node:module').createRequire(path.resolve('mcp/package.json'));
 const {Client}=req('@modelcontextprotocol/sdk/client/index.js'),{StdioClientTransport}=req('@modelcontextprotocol/sdk/client/stdio.js');
 test('MCP ordinary player tools, identity, room and no hidden information',{timeout:60000},async()=>{
- const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ddz-mcp-')); const port=19532;
- const server=spawn(process.execPath,['server.js'],{env:{...process.env,HOST:'127.0.0.1',PORT:String(port),GAMENEST_STATE_FILE:path.join(dir,'state.json')},stdio:'ignore'}); const clients=[];
+ const server = await service();
+ const clients = [];
  try {
-  for(let i=0;i<50;i++){try{if((await fetch(`http://127.0.0.1:${port}/api/rooms`)).ok)break}catch{} await new Promise(r=>setTimeout(r,100))}
-  async function client(){const c=new Client({name:'test',version:'1'});await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],env:{...process.env,GAMENEST_URL:`ws://127.0.0.1:${port}`},stderr:'pipe'}));clients.push(c);return c}
+  async function client(){const c=new Client({name:'test',version:'1'});await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],env:{...process.env,GAMENEST_URL:server.origin.replace('http:', 'ws:')},stderr:'pipe'}));clients.push(c);return c}
   async function call(c,name,args={}){const r=await c.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r));return JSON.parse(r.content[0].text)}
   const a=await client();const names=(await a.listTools()).tools.map(t=>t.name);for(const n of ['suggest_move','add_bot','get_canvas','draw'])assert.ok(!names.includes(n));
   const games=await call(a,'list_games');assert.deepEqual(games.map(x=>x.id),['doudizhu']);
@@ -19,8 +19,13 @@ test('MCP ordinary player tools, identity, room and no hidden information',{time
   // A replacement login invalidates the old process rather than auto-resuming it.
   const before=await call(a,'get_state'); const replacement=await client();
   await call(replacement,'identify',{name:'MCP-A'});
-  await new Promise(r=>setTimeout(r,100));
-  const kicked=await call(a,'get_state');assert.equal(kicked.sessionReplaced,true);assert.equal(kicked.roomId,null);
+  let kicked;
+  for (let i=0; i<100; i++) {
+    kicked = await call(a,'get_state');
+    if (kicked.sessionReplaced) break;
+    await sleep(20);
+  }
+  assert.equal(kicked.sessionReplaced,true);assert.equal(kicked.roomId,null);
   const retry=await a.callTool({name:'identify',arguments:{}});assert.equal(retry.isError,true);
   await call(replacement,'join_room',{roomId:room.roomId});
   await call(replacement,'leave_room');
@@ -30,7 +35,10 @@ test('MCP ordinary player tools, identity, room and no hidden information',{time
   const newState=await call(newcomer,'get_state');assert.deepEqual(newState.state.hands[0],before.state.hands[0]);
   assert.equal(newState.paused,false);
 
- }finally{for(const c of clients)await c.close();server.kill('SIGTERM');await new Promise(r=>server.once('exit',r));fs.rmSync(dir,{recursive:true,force:true})}
+ } finally {
+  await Promise.allSettled(clients.map(c => c.close()));
+  await server.close();
+ }
 });
 
 test('MCP does not report success for unrelated broadcasts without a request acknowledgement',{timeout:10000},async()=>{
@@ -53,7 +61,6 @@ test('MCP does not report success for unrelated broadcasts without a request ack
 });
 
 test('ending only the stdio host pipe disconnects the AI seat even with a live game socket', {timeout:10000}, async t => {
-  const {service,sleep} = require('./helpers/service');
   const {once} = require('node:events');
   const {createInterface} = require('node:readline');
   const s = await service({env:{GAMENEST_WAITING_GRACE_MS:'250'}});

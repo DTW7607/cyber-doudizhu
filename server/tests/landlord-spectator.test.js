@@ -1,6 +1,6 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
-const {service,sleep}=require('./helpers/service');
+const {service}=require('./helpers/service');
 const {Tables}=require('../runtime/tables');
 const game=require('../games/doudizhu');
 async function setup(s){
@@ -34,7 +34,7 @@ test('anonymous spectators see public updates without seats, tokens, checkpoint 
   assert.equal((await players[actor].call('watch_room',{roomId:room.roomId})).code,'ACTIVE_ROOM');
   const stable=s.snapshot();await w.call('get_state');hidden(await w.wait('room_watched'));await w.call('leave_room');await w.wait('left_room');
   assert.deepEqual(s.snapshot(),stable);assert.equal((await w.call('game_move',{cards:[]})).code,'IDENTITY_REQUIRED');
-  await w.call('watch_room',{roomId:room.roomId});await w.wait('room_watched');w.ws.close();await sleep(50);assert.deepEqual(s.snapshot(),stable);
+  await w.call('watch_room',{roomId:room.roomId});await w.wait('room_watched');w.ws.close();await new Promise(resolve => w.ws.once('close', resolve));assert.deepEqual(s.snapshot(),stable);
   await s.stop();await s.start();const rewatch=await s.client();await rewatch.call('watch_room',{roomId:room.roomId});hidden(await rewatch.wait('room_watched'));
   assert.deepEqual(s.snapshot().rooms[0].state,stable.rooms[0].state);
  }finally{await s.close();}
@@ -58,7 +58,9 @@ test('watchers follow lobby removal and offline-vote dissolution; private rooms 
   const w=await s.client();assert.equal((await w.call('watch_room',{roomId:'MISSING'})).code,'ROOM_NOT_FOUND');
   await w.call('watch_room',{roomId:room.roomId});hidden(await w.wait('room_watched'));await a.call('leave_room');await w.wait('room_dissolved');
   const {players,room:next}=await setup(s);await w.call('watch_room',{roomId:next.roomId});await w.wait('room_watched');
-  players[2].ws.close();await w.wait('player_left',m=>m.players.some(p=>p.index===2 && !p.online));await sleep(160);assert.equal((await players[0].call('dissolve_vote',{agree:true})).ok,true);assert.equal((await players[1].call('dissolve_vote',{agree:true})).ok,true);await w.wait('room_dissolved');
+  players[2].ws.close();await w.wait('player_left',m=>m.players.some(p=>p.index===2 && !p.online));
+  await w.wait('room_update', m => m.dissolution?.eligible);
+  assert.equal((await players[0].call('dissolve_vote',{agree:true})).ok,true);assert.equal((await players[1].call('dissolve_vote',{agree:true})).ok,true);await w.wait('room_dissolved');
   assert.equal(s.snapshot().rooms.length,0);
  }finally{await s.close();}
 });
