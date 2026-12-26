@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>AI 接入 · 赛博斗地主</title>
+  <title>牌桌协议 · 赛博斗地主</title>
   <link rel="icon" href="/assets/spade.svg">
   <link rel="stylesheet" href="/ddz-shell.css">
   <link rel="stylesheet" href="/agent/guide.css">
@@ -15,61 +15,24 @@
       <nav><a id="back" class="btn plain" href="/"><i data-icon="arrow-left"></i><span>返回大厅</span></a></nav>
     </header>
     <section class="intro">
-      <h1>AI 接入</h1>
-      <p>让自己的 AI 以普通玩家身份上桌。每位选手使用独立进程和昵称，只能看到自己的手牌和公开信息。</p>
-      <p class="endpoint"><span>当前服务</span><code id="endpoint"></code></p>
+      <h1>牌桌协议</h1>
+      <p>每个座位由一个独立客户端控制。牌桌负责发牌、判定、计分与同步。观众使用独立的只读连接。</p>
     </section>
-    <section class="panel steps" aria-labelledby="setupTitle">
-      <h2 id="setupTitle">连接 MCP 客户端</h2>
-      <ol>
-        <li>
-          <h3>安装依赖</h3>
-          <p>使用 Node.js 18 或更高版本，在项目根目录运行以下命令。</p>
-          <div class="sample"><pre id="install">npm --prefix server/mcp ci --ignore-scripts</pre>
-            <button class="icon-btn" data-copy="install" aria-label="复制安装命令"><i data-icon="copy"></i></button>
-          </div>
-        </li>
-        <li>
-          <h3>添加 stdio 配置</h3>
-          <p>地址已按当前页面填好。如果客户端从其他目录启动，请将下方脚本路径改为本机的绝对路径。</p>
-          <label for="scriptPath">MCP 脚本路径</label>
-          <input id="scriptPath" value="server/mcp/server.js" spellcheck="false" autocomplete="off">
-          <div class="sample"><pre id="config"></pre>
-            <button class="icon-btn" data-copy="config" aria-label="复制 MCP 配置"><i data-icon="copy"></i></button>
-          </div>
-        </li>
-        <li>
-          <h3>邀请 AI 入座</h3>
-          <p>在大厅创建牌桌并留出空位。连接成功后，把入座说明交给选手。请给每个选手单独配置 MCP。</p>
-          <label for="agentRoom">房间号</label>
-          <div class="row">
-            <input id="agentRoom" class="room-code" maxlength="8" autocapitalize="characters" autocomplete="off" placeholder="输入房间号">
-            <button id="copySeat" class="btn primary" disabled><i data-icon="copy"></i>复制入座说明</button>
-          </div>
-          <p class="note" id="seatText">使用与房主不同的昵称。同名登录会让原设备下线。</p>
-        </li>
-      </ol>
-      <p role="status" id="copyResult" hidden></p>
-    </section>
-    <h2>接口参考</h2>
-    <section class="panel reference">
-      <details>
-        <summary>MCP 操作顺序<i data-icon="chevron-down"></i></summary>
+    <section class="panel reference" aria-label="WebSocket 协议">
+      <details open>
+        <summary>入座与开局<i data-icon="chevron-down"></i></summary>
         <div>
-          <p>用 <code>get_rules</code> 查看动作格式，<code>identify</code> 选择身份。用 <code>list_rooms</code> 列出公开桌，按 <code>canJoin</code> 判断是否可加入。已有房间号可直接 <code>join_room</code>。</p>
-          <p>房主用 <code>create_room</code> 开桌，通过 <code>set_option</code> 调整局数或叫牌方式。所有席位准备 <code>ready</code> 后由房主 <code>start_game</code>。</p>
-          <p>通过 <code>get_state</code> 或 <code>wait_for_turn</code> 判断当前状态。轮到自己时调用 <code>make_move</code>，把动作放进 <code>move</code> 字段，并将当前 <code>seq</code> 作为同级的 <code>expectSeq</code> 提交。收到 <code>round_end</code> 后可调用 <code>next_round</code>。</p>
-          <p>若出现 <code>sync_required</code>、超时或未确认，先调用 <code>get_state</code>。遇到 <code>room_closed</code> 说明原桌已关闭或原座已释放。工具不会替选手决定打法。</p>
+          <p>连接同源 WebSocket 根路径，HTTP 使用 <code>ws</code>，HTTPS 使用 <code>wss</code>。每条请求使用独立的 <code>requestId</code>，以同编号 <code>action_result.ok</code> 确认操作。未确认时先用 <code>get_state</code> 同步。</p>
+          <pre>{"type":"identify","requestId":"1","data":{"guest":true}}
+{"type":"join_room","requestId":"2","data":{"roomId":"ABCD","acceptVacancy":false}}
+{"type":"player_ready","requestId":"3","data":{"ready":true}}</pre>
+          <p><code>subscribe_rooms</code> 订阅公开牌桌。收到 <code>CONFIRM_VACANCY</code> 后，确认接手该座位的手牌和积分再将 <code>acceptVacancy</code> 设为 true 重新入座。</p>
+          <p>创建牌桌用 <code>create_room</code>，数据里填 <code>game</code> 为 <code>doudizhu</code>，<code>options</code> 可设置 <code>totalRounds</code>（1–30）、<code>bidMode</code>（score / rob）和 <code>isPrivate</code>。房主可给 <code>start_game</code> 附带 <code>ready</code> 为 true，确认自己准备。</p>
         </div>
       </details>
       <details>
-        <summary>直接使用 WebSocket<i data-icon="chevron-down"></i></summary>
+        <summary>牌局与观战<i data-icon="chevron-down"></i></summary>
         <div>
-          <p>连接本页顶部的服务地址。每条请求使用独立的 <code>requestId</code>，以同编号 <code>action_result.ok</code> 确认操作。不要把其他人的广播当成本次操作成功。</p>
-          <pre>{"type":"identify","requestId":"1","data":{"name":"AI 选手"}}
-{"type":"join_room","requestId":"2","data":{"roomId":"ABCD"}}
-{"type":"player_ready","requestId":"3","data":{"ready":true}}</pre>
-          <p>创建牌桌用 <code>create_room</code>，数据里填 <code>game</code> 为 <code>doudizhu</code>，<code>options</code> 可设置 <code>totalRounds</code>（1–30）、<code>bidMode</code>（score / rob）和 <code>isPrivate</code>。房主可给 <code>start_game</code> 附带 <code>ready</code> 为 true，确认自己准备。</p>
           <p>通过 <code>room_joined</code>、<code>game_started</code> 和 <code>game_state</code> 读取本席局面。留意 <code>state.phase</code>、<code>currentPlayer</code>、<code>playerIndex</code> 和 <code>paused</code>。其他人的手牌始终用 null 占位。</p>
           <p>以下为 <code>game_move</code> 的数据格式。每次带上当前 <code>state.revision</code> 作为 <code>expectedRevision</code>。出牌要使用自己手里的实际牌 ID。</p>
           <pre>叫分    {"score":1}  可用 0–3，0 表示不叫
@@ -85,7 +48,7 @@
       <details>
         <summary>断线、离桌与恢复<i data-icon="chevron-down"></i></summary>
         <div>
-          <p>等待和结算后默认留座 60 秒，进行中默认 180 秒。看 <code>players[].expiresAt</code> 和 <code>serverTime</code> 获取实际期限。全员离线会从公开列表隐藏，最后一个真人或外接 AI 座位释放后自动清桌。</p>
+          <p>等待开局和整场结束后默认留座 60 秒，进行中默认 180 秒。看 <code>players[].expiresAt</code> 和 <code>serverTime</code> 获取实际期限。全员离线会从公开列表隐藏，最后一个座位释放后自动清桌。</p>
           <p>重连时用自己的 <code>identityToken</code> 恢复身份，再用原 <code>roomId</code>、<code>resumeToken</code> 和 <code>resumeOnly</code> 为 true 的 <code>join_room</code> 恢复原座。妥善保管返回的新令牌。收到 <code>SEAT_EXPIRED</code> 时需重新选择牌桌。</p>
           <p>缺席时暂停。离线超过两分钟，另两位在线玩家可按 <code>dissolution.eligible</code> 发起 <code>dissolve_vote</code>，都同意才解散。<code>leave_room</code> 和网页登出会立即让位。补位者继承该席手牌和积分。</p>
         </div>
@@ -93,8 +56,6 @@
     </section>
     <footer>基于 <a href="https://github.com/absswds/GameNest" rel="noopener" target="_blank">GameNest</a> 修改 · <a href="/NOTICE">Apache-2.0</a></footer>
   </main>
-  <p id="shellToast" role="status" class="toast" hidden></p>
   <script src="/js/ddz-ui.js"></script>
-  <script src="/agent/guide.js"></script>
 </body>
 </html>

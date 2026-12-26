@@ -19,7 +19,6 @@ async function create(p, rounds = 1) {
   return p.w.GNSession.get().roomId;
 }
 async function join(p, code) {
-  p.$('openJoin').click();
   p.$('joinCode').value = code;
   p.submit('joinForm');
   await until(() => !p.w._gnMoveBusy && !p.$('roomPanel').hidden, 'join table');
@@ -74,7 +73,6 @@ test('single-page identity, three humans, extension, replacement, sign-out and l
   const vacancy = (await (await fetch(server.origin + '/api/rooms')).json()).rooms.find(r => r.roomId === id);
   assert.equal(vacancy.canJoin, true);
   const replacement = await login(await page(), 'UI-Replacement');
-  replacement.$('openJoin').click();
   replacement.$('joinCode').value = id;
   replacement.submit('joinForm');
   await until(() => !replacement.w._gnMoveBusy && replacement.$('replaceSeat'));
@@ -101,58 +99,77 @@ test('single-page identity, three humans, extension, replacement, sign-out and l
   await until(() => !c.$('hallPanel').hidden && c.w.GNSession.getIdentity());
 });
 
-test('one click from an anonymous lobby through legal hints, scoring, rematch and confirmed exit', async t => {
-  const {server, page} = await harness(t, {TEST_BOT_MS:'16'});
-  const p = await page();
-  assert.ok(!p.$('hallPanel').hidden && p.$('identityPanel').hidden);
-  assert.equal(p.w.GNSession.getIdentity(), '');
-  p.$('practiceSettings').click();
-  p.find('input[value="hard"]').click();
-  p.$('practiceBid').value = 'rob';
-  p.submit('practiceForm');
-  assert.match(p.$('practiceSummary').textContent, /高手难度 · 叫抢制 · 1 局/);
-  p.$('quickStart').click();
-  p.$('quickStart').click();
-  await until(() => p.$('ddzHand') && !p.w._gnMoveBusy);
+test('three independent web seats must bid, play and pass explicitly through settlement and rematch', async t => {
+  const {server, page} = await harness(t);
+  const pages = await Promise.all([page(),page(),page()]);
+  const [host,b,c] = pages;
+  assert.ok(!host.$('hallPanel').hidden && host.$('identityPanel').hidden);
+  assert.equal(host.w.GNSession.getIdentity(), '');
+  const roomId = await create(host);
+  assert.equal(host.$('startGameBtn').hidden, true);
+  assert.equal(host.$('inviteBtn').hidden, false);
+  assert.match(host.$('waitingStatus').textContent, /还差 2 位/);
+  assert.equal(host.w.document.querySelectorAll('.gn-wait-seat.free').length, 2);
+  await join(b, roomId.toLowerCase());
+  await until(() => c.find('[data-join]'));
+  c.find('[data-join]').click();
+  await until(() => !c.$('roomPanel').hidden && !c.w._gnMoveBusy);
+  await until(() => !host.$('startGameBtn').hidden);
+  assert.equal(host.$('inviteBtn').hidden, true);
+  assert.equal(host.$('startGameBtn').disabled, true);
+  for (const p of [b,c]) p.$('readyBtn').click();
+  await until(() => !host.$('startGameBtn').disabled);
+  host.$('startGameBtn').click();
+  await until(() => pages.every(p => p.w._ddzState && !p.w._gnMoveBusy));
   assert.equal(server.snapshot().rooms.length, 1);
-  assert.equal(server.snapshot().identities.length, 1);
-  assert.equal(p.w._ddzState.bidMode, 'rob');
-  const choice = action => p.find('[data-action="' + action + '"]');
-  for (let n = 0; n < 100; n++) {
-    await until(() => !p.w._gnMoveBusy && (choice('again') || choice('call') || choice('rob') || choice('hint') || choice('pass')), 'human decision');
-    if (choice('again')) break;
-    if (choice('call')) choice('call').click();
-    else if (choice('rob')) choice('rob').click();
-    else if (choice('hint')) {
-      choice('hint').click();
-      assert.equal(choice('play').disabled, false);
-      choice('play').click();
+  assert.equal(server.snapshot().identities.length, 3);
+  const choice = (p, key) => p.find('[data-action="' + key + '"]');
+  const landlord = host.w._ddzState.currentPlayer;
+  async function act(p, key) {
+    const revision = p.w._ddzState.revision;
+    const action = choice(p, key);
+    assert.ok(action && !action.disabled, key);
+    action.click();
+    await until(() => pages.every(q => !q.w._gnMoveBusy && q.w._ddzState.revision > revision), key + ' broadcast');
+  }
+  await act(pages[landlord], 'bid3');
+  for (let n = 0; n < 58; n++) {
+    const turn = host.w._ddzState.currentPlayer;
+    const p = pages[turn];
+    if (turn === landlord) {
+      assert.equal(choice(p,'play').disabled, true);
+      p.find('#ddzHand .ddz-card').click();
+      assert.equal(p.find('#ddzHand .ddz-card').getAttribute('aria-pressed'), 'true');
+      await act(p, 'play');
     } else {
-      assert.match(p.$('ddzPrompt').textContent, /没有能压过的牌|王炸最大/);
-      choice('pass').click();
+      await act(p, 'pass');
     }
   }
-  assert.equal(p.w._ddzState.phase, 'over');
-  assert.equal(p.w.document.querySelectorAll('.ddz-deltas strong').length, 3);
-  assert.equal(p.w._ddzState.roundHistory.length, 1);
-  p.$('scoresBtn').click();
-  assert.ok(p.find('.records .log').children.length);
-  p.find('#infoDialog [data-close]').click();
-  choice('again').click();
-  await until(() => !p.w._gnMoveBusy && p.w._ddzState.phase !== 'over');
-  assert.equal(p.w._ddzState.roundHistory.length, 1);
-  p.$('leaveBtn').click();
-  assert.ok(p.$('confirmLeave'));
-  p.find('#dialogBody [data-close]').click();
-  assert.ok(!p.$('roomPanel').hidden);
-  p.$('leaveBtn').click();
-  p.$('confirmLeave').click();
-  await until(() => !p.$('hallPanel').hidden && !p.w._gnMoveBusy);
-  assert.equal(p.w.GNSession.get(), null);
+  for (const p of pages) {
+    assert.equal(p.w._ddzState.phase, 'over');
+    assert.equal(p.w.document.querySelectorAll('.ddz-deltas strong').length, 3);
+    assert.equal(p.w._ddzState.roundHistory.length, 1);
+    assert.equal(p.w._ddzState.roundHistory[0].spring, 'spring');
+  }
+  host.$('scoresBtn').click();
+  assert.equal(host.find('.records .log').children.length, 59);
+  host.find('#infoDialog [data-close]').click();
+  await act(host, 'again');
+  assert.equal(host.w._ddzState.phase, 'bidding');
+  assert.equal(host.w._ddzState.roundHistory.length, 1);
+  host.$('leaveBtn').click();
+  host.find('#dialogBody [data-close]').click();
+  assert.ok(!host.$('roomPanel').hidden);
+  for (const p of pages) {
+    p.$('leaveBtn').click();
+    p.$('confirmLeave').click();
+    await until(() => !p.$('hallPanel').hidden && !p.w._gnMoveBusy);
+    assert.equal(p.w.GNSession.get(), null);
+  }
   assert.equal(server.snapshot().rooms.length, 0);
 });
 
-test('waiting room invitations, AI management, disconnect, resume and expiry update all views', async t => {
+test('waiting room invitations, disconnect, resume and expiry update all views', async t => {
   const {server, page} = await harness(t, {GAMENEST_WAITING_GRACE_MS:'1400'});
   const lobby = await page();
   const p = await page();
@@ -160,7 +177,7 @@ test('waiting room invitations, AI management, disconnect, resume and expiry upd
   await until(() => lobby.find('[data-join]'));
   p.$('inviteBtn').click();
   assert.equal(p.find('.invite .code').textContent, id);
-  assert.match(p.find('.invite img').src, new RegExp('/qr\\?room=' + id));
+  assert.equal(p.find('.invite img'), null, 'a loopback QR cannot work from another device');
   assert.match(p.find('.invite').textContent, /仅限本机/);
   const clipboard = [];
   p.w.navigator.clipboard = {writeText: async text => { clipboard.push(text); }};
@@ -179,15 +196,15 @@ test('waiting room invitations, AI management, disconnect, resume and expiry upd
   const friend = await page('/?room=' + id);
   assert.equal(friend.$('joinCode').value, id);
   assert.equal(friend.w.location.search, '');
+  assert.equal(friend.w.GNSession.getIdentity(), '');
+  assert.equal(server.snapshot().rooms[0].players.length, 1);
+  assert.ok(!friend.$('watchCodeBtn').hidden);
   friend.submit('joinForm');
   await until(() => !friend.w._gnMoveBusy && !friend.$('roomPanel').hidden);
-  assert.equal(friend.find('[data-add]'), null);
-  p.find('[data-add]').click();
-  p.$('confirmBot').click();
-  await until(() => p.find('[data-remove]') && !p.w._gnMoveBusy);
-  assert.match(p.$('waitingSlots').textContent, /标准 AI/);
-  p.find('[data-remove]').click();
-  await until(() => !p.find('[data-remove]') && !p.w._gnMoveBusy);
+  await until(() => p.w.document.querySelectorAll('.gn-wait-seat.free').length === 1);
+  assert.equal(p.find('[data-add], [data-remove]'), null);
+  assert.equal(friend.find('[data-add], [data-remove]'), null);
+  assert.match(p.$('waitingStatus').textContent, /还差 1 位/);
   friend.sockets.at(-1).terminate();
   await until(() => p.find('time[data-expire]'));
   assert.match(p.find('.offline').textContent, /留座/);
@@ -219,31 +236,33 @@ test('QR and share URL retain the public scheme behind an HTTPS reverse proxy', 
   assert.equal((await fetch(server.origin + '/qr?room=bad%2Fid')).status, 400);
 });
 
-test('AI invitation builds the correct local MCP configuration and a token-free room instruction', async t => {
+test('inline code entry reports errors and supports a corrected join without claiming any other seat', async t => {
   const {server, page} = await harness(t);
   const p = await page();
-  const id = await create(p);
-  p.$('inviteBtn').click();
-  const guide = p.find('.invite a[href^="/agent/"]');
-  assert.equal(guide.search, '?room=' + id);
-  const ai = await page('/agent/index.html' + guide.search);
+  p.submit('joinForm');
+  assert.match(p.$('joinError').textContent, /有效的房间号/);
+  assert.equal(p.$('joinCode').getAttribute('aria-invalid'), 'true');
+  assert.equal(p.w.GNSession.getIdentity(), '');
+  p.$('joinCode').value = 'NOPE';
+  p.submit('joinForm');
+  await until(() => !p.w._gnMoveBusy && p.$('joinError').textContent.includes('不存在'));
+  assert.equal(server.snapshot().rooms.length, 0);
+  assert.equal(p.$('hallPanel').hidden, false);
+  const host = await page();
+  const id = await create(host);
+  p.$('joinCode').value = id;
+  p.$('joinCode').dispatchEvent(new p.w.Event('input'));
+  assert.equal(p.$('joinError').textContent, '');
+  p.submit('joinForm');
+  p.submit('joinForm');
+  await until(() => !p.w._gnMoveBusy && !p.$('roomPanel').hidden);
+  assert.equal(server.snapshot().rooms[0].players.length, 2);
+  assert.equal(p.$('joinCode').value, '');
+  p.$('roomBadge').click();
+  assert.equal(p.find('.invite a[href^="/agent/"]'), null);
+  assert.equal(p.find('.invite a').getAttribute('href'), '/watch.html?room=' + id);
   const copied = [];
-  ai.w.navigator.clipboard = {writeText: async text => { copied.push(text); }};
-  assert.equal(ai.$('endpoint').textContent, server.origin.replace('http:', 'ws:'));
-  assert.equal(ai.$('agentRoom').value, id);
-  assert.equal(ai.sockets.length, 0);
-  assert.equal(ai.w.localStorage.length, 0);
-  ai.$('scriptPath').value = '/my project/斗地主/server/mcp/server.js';
-  ai.$('scriptPath').dispatchEvent(new ai.w.Event('input'));
-  ai.find('button[data-copy=config]').click();
-  const config = JSON.parse(copied[0]).mcpServers.doudizhu;
-  assert.equal(config.args[0], ai.$('scriptPath').value);
-  assert.equal(config.env.GAMENEST_URL, server.origin.replace('http:', 'ws:'));
-  ai.$('copySeat').click();
-  assert.ok(copied[1].includes(id) && copied[1].includes('join_room'));
-  assert.ok(!copied.join('').includes(p.w.GNSession.getIdentity()));
-  assert.ok(!copied.join('').includes(p.w.GNSession.get().resumeToken));
-  ai.$('agentRoom').value = '<bad>';
-  ai.$('agentRoom').dispatchEvent(new ai.w.Event('input'));
-  assert.equal(ai.$('copySeat').disabled, true);
+  p.w.navigator.clipboard = {writeText: async text => { copied.push(text); }};
+  p.$('copyCode').click();
+  assert.deepEqual(copied, [id]);
 });

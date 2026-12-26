@@ -33,7 +33,8 @@ test('entry points use local assets, distinct DOM ids and the same orientation-i
   assert.match(css, /safe-area-inset/);
   assert.match(css, /:focus-visible/);
   const icons = read('assets/icons.svg');
-  for (const file of ['index.html', 'watch.html']) {
+  for (const file of ['index.html', 'watch.html', 'agent/index.html']) {
+    assert.doesNotMatch(read(file), /练习|AI 接入|添加 AI|挑战 AI|难度|表演赛|ai-duo|playback/);
     const dom = new JSDOM(read(file));
     const {document} = dom.window;
     const ids = Array.from(document.querySelectorAll('[id]'), el => el.id);
@@ -48,6 +49,10 @@ test('entry points use local assets, distinct DOM ids and the same orientation-i
       assert.ok(document.getElementById(dialog.getAttribute('aria-labelledby')));
       assert.ok(dialog.querySelector('[data-close][aria-label]'));
     }
+    if (file === 'index.html') {
+      const panel = document.getElementById('hallPanel');
+      for (const name of ['openCreate','joinCode','joinBtn','watchCodeBtn','roomsList']) assert.ok(panel.querySelector('#' + name));
+    }
     dom.window.close();
   }
   for (const role of ['landlord','farmer']) {
@@ -55,7 +60,7 @@ test('entry points use local assets, distinct DOM ids and the same orientation-i
     assert.ok(original.length > 100000);
     assert.equal(original.subarray(1,4).toString(), 'PNG');
   }
-  for (const asset of ['landlord', 'farmer', 'ai-duo']) {
+  for (const asset of ['landlord', 'farmer']) {
     const b = fs.readFileSync(path.join(__dirname, '../public/assets/' + asset + '.webp'));
     assert.equal(b.subarray(8,12).toString(), 'WEBP');
     assert.ok(b.length < 400000);

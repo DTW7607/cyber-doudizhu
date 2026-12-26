@@ -1,5 +1,5 @@
 /* A single felt surface anchors turn, play, controls and hand. */
-body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px); --extra: 0px }
+body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px) }
 .playing .table-header { width: min(1350px, 100% - var(--gutter) * 2); min-height: var(--header) }
 .playing .game-stage {
   width: min(1440px, 100% - max(var(--edge), env(safe-area-inset-left)) - max(var(--edge), env(safe-area-inset-right)));
@@ -9,8 +9,8 @@ body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px); --extra: 0px }
   --gold: #ffdf9f; --soft: #d5f3e9; --deep: #054738; --chip: #043d31;
   --text: #fff; --board-pad: clamp(20px, 3.2vw, 54px);
   --space: clamp(12px, 2.6vh, 32px); --lift: clamp(11px, 1.9vh, 17px);
-  min-height: calc(100vh - var(--header) - var(--edge) - var(--extra));
-  min-height: calc(100dvh - var(--header) - var(--edge) - var(--extra) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: calc(100vh - var(--header) - var(--edge));
+  min-height: calc(100dvh - var(--header) - var(--edge) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   background: radial-gradient(ellipse at 50% 36%, #117c60 1%, #09634f 52%, #044d40 95%);
   border-radius: 28px; box-shadow: inset 0 1px 2px #ffffff30;
   display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto;
@@ -39,7 +39,6 @@ body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px); --extra: 0px }
 .ddz-name { display: flex; align-items: center; gap: 5px; font-size: 1.0625rem }
 #ddzOpponents .ddz-seat:first-child .ddz-name { justify-content: end }
 .ddz-name strong { font-weight: 600; max-width: 11em }
-.ddz-ai { padding: 1px 5px; font-size: .6875rem; font-weight: 650; color: var(--deep); background: var(--soft); border-radius: 5px }
 .ddz-role { font-size: .875rem; margin-top: 5px; white-space: nowrap; color: var(--soft) }
 .ddz-role > span:first-child { margin-right: 6px }
 .ddz-role b { font-weight: 600 }
@@ -200,7 +199,6 @@ body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px); --extra: 0px }
   .ddz-top { align-items: center; gap: 4px }
   .ddz-person { max-width: 100% }
   .ddz-name { font-size: .9375rem }
-  .ddz-ai { font-size: .625rem; padding: 1px 4px }
   .ddz-role { margin-top: 2px }
   .ddz-avatar { width: 44px }
   .ddz-remaining { padding: 3px 8px }

@@ -10,7 +10,6 @@
   let profile = null, room = null, identitySeat = null;
   let busy = false, ready = false, mounted = false, wasMyTurn = false;
   let pendingInvite = new URLSearchParams(location.search).get('room');
-  let practice = { difficulty: 'normal', bidMode: 'score', totalRounds: 1 };
   const me = () => room?.players.find(p => p.index === room.playerIndex);
   const inPlay = () => room?.phase === 'playing' && room.state;
   const canAct = () => ready && !busy && transport.live;
@@ -19,9 +18,9 @@
   function syncControls() {
     const locked = !canAct();
     window._gnMoveBusy = locked;
-    for (const item of document.querySelectorAll('[data-online], [data-join], [data-add], [data-remove]')) item.disabled = locked;
+    for (const item of document.querySelectorAll('[data-online], [data-join]')) item.disabled = locked;
     for (const id of ['leaveBtn', 'refreshRooms', 'logoutBtn', 'editRoom']) $(id).disabled = locked;
-    $('quickStart').setAttribute('aria-busy', String(busy && !room));
+    $('hallPanel').setAttribute('aria-busy', String(busy && !room));
     if (room) {
       const hostReady = room.players.length === 3 && room.players.every(p => p.online && (p.isHost || p.ready));
       $('startGameBtn').disabled = locked || !hostReady;
@@ -33,6 +32,9 @@
     if (error.code === 'IDENTITY_INVALID') return signOut('登录已失效，请重新选择身份。');
     if (['SEAT_EXPIRED','ROOM_NOT_FOUND','NOT_IN_ROOM'].includes(error.code) && room) {
       return hall('原座位已释放，你可以重新开局或加入其他牌桌。');
+    }
+    if (!room && !document.querySelector('dialog[open]') && ['ROOM_NOT_FOUND','GAME_STARTED','GAME_OVER'].includes(error.code)) {
+      return joinError(error.message);
     }
     ui.showError(error.message);
   }
@@ -159,11 +161,11 @@
       available = error.code === 'IDENTITY_INVALID';
     } finally {
       ready = available && transport.live;
+      syncControls();
       if (ready) {
         ui.network(true);
         if (!room && pendingInvite && $('identityPanel').hidden) showInvite();
       }
-      syncControls();
     }
   }
 
@@ -188,7 +190,9 @@
       room = m;
       $('hallPanel').hidden = true;
       $('roomPanel').hidden = false;
-      document.title = (m.options.mode === 'practice' ? '挑战 AI' : '牌桌 ' + m.roomId) + ' · 赛博斗地主';
+      joinError('');
+      $('joinCode').value = '';
+      document.title = '牌桌 ' + m.roomId + ' · 赛博斗地主';
     } else if (room && ['room_update','player_left','game_started','game_state'].includes(m.type)) {
       if (m.type === 'game_started') clearBoard();
       room = { ...room, ...m };
@@ -197,10 +201,9 @@
     render();
   }
   function render() {
-    const practice = room.options.mode === 'practice';
     const badge = $('roomBadge');
-    badge.innerHTML = practice ? icon('bot') + '挑战 AI' : `<span class="code">${escape(room.roomId)}</span>${icon('share-2')}`;
-    badge.title = practice ? 'AI 对局详情' : '查看房间号与邀请链接';
+    badge.innerHTML = `${inPlay() ? '' : '<span>房号</span>'}<span class="code">${escape(room.roomId)}</span>${icon('share-2')}`;
+    badge.setAttribute('aria-label', '房间号 ' + room.roomId + '，查看邀请链接');
     $('scoresBtn').hidden = !inPlay();
     $('waitingRoom').hidden = !!inPlay();
     $('gameStage').hidden = !inPlay();
@@ -209,7 +212,7 @@
       if (!mounted) {
         ui.close();
         board.init($('boardArea'), {
-          leave, invite, addBot,
+          leave, invite,
           vote: agree => run(() => request('dissolve_vote', { agree })),
           again: () => run(async () => {
             if (me().isHost) return request('game_restart');
@@ -236,28 +239,23 @@
       $('readyBtn').hidden = p.isHost;
       $('readyBtn').textContent = p.ready ? '取消准备' : '准备';
       $('readyBtn').className = p.ready ? 'btn neutral' : 'btn primary';
-      $('startGameBtn').hidden = !p.isHost;
-      const absent = room.players.some(p => !p.online);
-      const unready = room.players.some(p => !p.ready && !p.isHost);
-      $('waitingStatus').textContent = absent ? '等待离线玩家回来，超时后会释放座位。'
-        : room.players.length < 3 ? (p.isHost ? '还有空位，可以邀请好友或添加 AI。' : '等待其他玩家入座。')
-        : unready ? '所有牌友准备后，房主就能开局。'
-        : p.isHost ? '牌友已就位，可以开局了。' : '已就位，等待房主开始。';
-      $('seatPolicy').textContent = `断线后留座 ${Math.ceil(room.reconnectGraceMs / 1000)} 秒，主动离桌会立即让出座位。`;
+      const vacant = 3 - room.players.length;
+      $('inviteBtn').hidden = !p.isHost || !vacant;
+      $('startGameBtn').hidden = !p.isHost || !!vacant;
+      const absent = room.players.filter(p => !p.online).length;
+      const unready = room.players.filter(p => !p.ready && !p.isHost).length;
+      $('seatCount').textContent = `${room.players.length} / 3 人`;
+      $('waitingStatus').textContent = absent ? `等待 ${absent} 位玩家重连，超时后将释放座位。`
+        : vacant ? `还差 ${vacant} 位玩家入座。`
+        : !p.isHost && !p.ready ? '三人已到齐，请确认准备。'
+        : unready ? `等待 ${unready} 位玩家准备。`
+        : p.isHost ? '其他玩家已准备，可以开局。' : '已准备，等待房主开局。';
+      $('seatPolicy').textContent = `断线后留座 ${Math.ceil(room.reconnectGraceMs / 1000)} 秒，主动离桌立即释放座位。`;
     }
     ui.syncClock(room.serverTime);
     syncControls();
   }
 
-  function settings() {
-    $('practiceForm').elements.difficulty.value = practice.difficulty;
-    $('practiceBid').value = practice.bidMode;
-    $('practiceRounds').value = practice.totalRounds;
-    ui.open($('settingsPanel'));
-  }
-  function summary() {
-    $('practiceSummary').textContent = `${ui.difficulties[practice.difficulty]}难度 · ${ui.bids[practice.bidMode]} · ${practice.totalRounds} 局`;
-  }
   function validOptions(o) {
     return Object.hasOwn(ui.bids, o?.bidMode) && Number.isInteger(o.totalRounds) && o.totalRounds >= 1 && o.totalRounds <= 30;
   }
@@ -268,6 +266,7 @@
       try { await request(type, data); }
       catch (e) {
         if (e.code === 'CONFIRM_VACANCY') return confirmReplacement(data.roomId);
+        if (type === 'join_room' && e.code === 'GAME_STARTED') $('joinCode').value = data.roomId;
         throw e;
       }
     });
@@ -278,9 +277,23 @@
       <button class="btn plain block" data-close>取消</button>`);
     $('replaceSeat').onclick = () => join(id, true);
   }
+  function joinError(message) {
+    $('joinError').textContent = message;
+    if (message) $('joinCode').setAttribute('aria-invalid', 'true');
+    else $('joinCode').removeAttribute('aria-invalid');
+  }
+  function codeFromField() {
+    const code = ui.roomCode($('joinCode').value);
+    if (!code) {
+      joinError('请输入有效的房间号。');
+      $('joinCode').focus();
+    }
+    return code;
+  }
   function join(roomId, acceptVacancy = false) {
     const code = ui.roomCode(roomId);
-    if (!code) return ui.showError('请输入有效的房间号。');
+    if (!code) return;
+    joinError('');
     return openTable('join_room', { roomId: code, acceptVacancy });
   }
   function forgetInvite() {
@@ -295,11 +308,8 @@
     forgetInvite();
     if (!code) return ui.notice('房间号无效，请核对邀请链接。');
     $('joinCode').value = code;
-    showJoin();
-  }
-  function showJoin() {
-    $('joinForm').querySelector('.error').textContent = '';
-    ui.open($('joinPanel'), $('joinCode'));
+    joinError('');
+    $('joinBtn').focus({preventScroll:true});
   }
   function tableOptions(edit = false) {
     $('createForm').dataset.edit = String(edit);
@@ -325,50 +335,35 @@
   }
 
   function invite() {
-    if (room.options.mode === 'practice') {
-      return ui.sheet('挑战 AI', `<p>${ui.difficulties[room.options.difficulty]}难度 · ${ui.bids[room.options.bidMode]} · ${room.state.totalRounds} 局</p>
-        <p class="note">练习桌不会在大厅公开列出。断线后留座 ${room.reconnectGraceMs / 1000} 秒。</p>`);
-    }
     const id = room.roomId, url = location.origin + '/?room=' + encodeURIComponent(id);
     const local = /^(?:localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(location.hostname);
-    ui.sheet('邀请好友', `<div class="invite">
-      <img src="/qr?room=${encodeURIComponent(id)}" width="200" alt="扫码加入本桌">
+    const title = room.players.filter(p => !p.vacant).length < 3 ? '邀请入座' : '分享牌桌';
+    ui.sheet(title, `<div class="invite">
+      ${local ? '' : `<img src="/qr?room=${encodeURIComponent(id)}" width="200" alt="扫码查看本桌">`}
       <p class="code">${escape(id)}</p>
-      ${local ? '<p class="note">当前链接和二维码仅限本机。跨设备邀请请用局域网或公网地址打开大厅。</p>' : ''}
-      <p class="note" id="copyState" role="status">${local ? '' : '扫码或输入房间号，加入同一张牌桌。'}</p>
-      <div class="row"><button class="btn neutral" id="copyCode">复制房间号</button>
-      <button class="btn primary" id="shareLinkBtn">${icon('link')}${navigator.share ? '分享邀请' : '复制链接'}</button></div>
-      <div class="row">
-        <a class="btn plain" href="/agent/?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('code-xml')}AI 接入</a>
-        <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
-      </div>
+      <p class="note">${local ? '当前链接仅限本机。跨设备分享请用局域网或公网地址打开大厅。' : '扫码或输入房间号，选择入座或观战。'}</p>
+      <p class="note" id="copyState" role="status"></p>
+      <div class="row"><button class="btn ${local ? 'primary' : 'neutral'}" id="copyCode">复制房间号</button>
+      <button class="btn ${local ? 'neutral' : 'primary'}" id="shareLinkBtn">${icon('link')}${local ? '复制本机链接' : navigator.share ? '分享链接' : '复制链接'}</button></div>
+      <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
     </div>`);
-    $('dialogBody').querySelector('img').onerror = event => {
-      event.target.hidden = true;
-      if (event.target.isConnected) $('copyState').textContent = '二维码加载失败，请复制链接或房间号。';
+    const qr = $('dialogBody').querySelector('img');
+    if (qr) qr.onerror = () => {
+      qr.hidden = true;
+      if (qr.isConnected) $('copyState').textContent = '二维码加载失败，请复制链接或房间号。';
     };
     $('copyCode').onclick = () => ui.copy(id, $('copyState'));
     $('shareLinkBtn').onclick = async () => {
-      if (navigator.share) {
+      if (!local && navigator.share) {
         try { await navigator.share({ title: '一起斗地主', url }); return; }
         catch (e) { if (e.name === 'AbortError') return; }
       }
       await ui.copy(url, $('copyState'));
     };
   }
-  function addBot(index) {
-    ui.sheet('添加 AI 牌友', `<p class="note">${inPlay() ? 'AI 将接替本座位的余牌和积分，本局结束前不能移除。' : 'AI 会自动准备。开局前可以移除，腾出座位给好友。'}</p>
-      <label for="botLevel">AI 难度</label>
-      <select id="botLevel"><option value="easy">轻松</option><option value="normal" selected>标准</option><option value="hard">高手</option></select>
-      <button id="confirmBot" class="btn primary block" data-online>确认添加</button>`);
-    $('confirmBot').onclick = () => run(async () => {
-      await request('add_bot', {index, difficulty: $('botLevel').value});
-      ui.close();
-    });
-  }
   function leave() {
     if (!inPlay() || room.state.phase === 'over') return doLeaveRoom();
-    const alone = room.players.every(p => p.index === room.playerIndex || p.isBot || p.vacant);
+    const alone = room.players.every(p => p.index === room.playerIndex || p.vacant);
     ui.sheet('离开牌桌？', `<p>${alone ? '离桌后本桌将关闭，当前对局无法恢复。'
       : '离桌后会立即让出座位，其他人可以接手你的牌和积分。'}</p>
       <button class="btn destructive block" id="confirmLeave" data-online>确认离桌</button>
@@ -412,11 +407,9 @@
 
   try {
     soundOn = localStorage.getItem('gn_sound') === 'on';
-    const options = JSON.parse(localStorage.getItem('ddz_practice'));
-    if (validOptions(options) && Object.hasOwn(ui.difficulties, options.difficulty)) practice = options;
   } catch {}
   syncSound();
-  summary();
+  $('entryCards').innerHTML = ['c', 'h', 's'].map(suit => CardUI.render({rank: 'A', suit})).join('');
   document.addEventListener('pointerdown', enableAudio, { once: true });
   document.addEventListener('keydown', enableAudio, { once: true });
   $('muteBtn').onclick = () => {
@@ -426,29 +419,17 @@
     syncSound();
     playCue();
   };
-  $('practiceSettings').onclick = settings;
-  $('practiceForm').onsubmit = e => {
-    e.preventDefault();
-    const options = { difficulty: e.target.elements.difficulty.value, bidMode: $('practiceBid').value, totalRounds: Number($('practiceRounds').value) };
-    if (!validOptions(options)) return ui.showError('请选择 1–30 局。');
-    practice = options;
-    try { localStorage.setItem('ddz_practice', JSON.stringify(practice)); } catch {}
-    summary();
-    ui.close();
-  };
-  $('quickStart').onclick = () => openTable('create_room', { game:'doudizhu', options:{ ...practice, mode:'practice' } });
   $('renameBtn').onclick = () => profileSheet();
   $('identityForm').onsubmit = e => { e.preventDefault(); login($('identityName').value); };
   $('logoutBtn').onclick = () => run(() => request('logout'));
   $('openCreate').onclick = () => tableOptions();
   $('editRoom').onclick = () => tableOptions(true);
   $('createForm').onsubmit = e => { e.preventDefault(); saveRoom(); };
-  $('openJoin').onclick = showJoin;
-  $('joinForm').onsubmit = e => { e.preventDefault(); join($('joinCode').value); };
+  $('joinCode').oninput = () => joinError('');
+  $('joinForm').onsubmit = e => { e.preventDefault(); join(codeFromField()); };
   $('watchCodeBtn').onclick = () => {
-    const code = ui.roomCode($('joinCode').value);
+    const code = codeFromField();
     if (code) location.href = '/watch.html?room=' + encodeURIComponent(code);
-    else ui.showError('请输入有效的房间号。');
   };
   $('roomsList').onclick = event => {
     const button = event.target.closest('[data-join]');
@@ -458,12 +439,6 @@
     return join(id);
   };
   $('refreshRooms').onclick = () => run(async () => { await request('subscribe_rooms'); ui.toast('已刷新牌桌'); });
-  $('waitingSlots').onclick = e => {
-    const item = e.target.closest('button');
-    if (!item) return;
-    if (item.hasAttribute('data-add')) addBot(Number(item.dataset.add));
-    if (item.hasAttribute('data-remove')) run(() => request('remove_bot', {index: Number(item.dataset.remove)}));
-  };
   $('inviteBtn').onclick = $('roomBadge').onclick = invite;
   $('readyBtn').onclick = () => run(() => request('player_ready', { ready: !me().ready }));
   $('startGameBtn').onclick = () => run(() => request('start_game', { ready: true }));

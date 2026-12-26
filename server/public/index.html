@@ -9,53 +9,37 @@
   <link rel="icon" href="/assets/spade.svg">
   <link rel="stylesheet" href="/ddz-shell.css">
   <link rel="stylesheet" href="/table.css">
-  <link rel="preload" href="/assets/ai-duo.webp" as="image">
 </head>
 <body>
   <div id="connectionState" class="network" role="status" hidden></div>
   <main>
-    <section id="hallPanel" class="container" aria-label="游戏大厅">
+    <section id="hallPanel" class="container">
       <header class="masthead">
         <div class="brand"><span class="logo"><i data-icon="spade"></i></span>赛博斗地主</div>
         <nav aria-label="大厅工具">
           <button data-rules class="nav-item" aria-label="玩法规则"><i data-icon="book-open"></i><span>玩法规则</span></button>
-          <a href="/agent/" class="nav-item" aria-label="AI 接入"><i data-icon="code-xml"></i><span>AI 接入</span></a>
           <button id="renameBtn" class="profile" aria-haspopup="dialog"><i data-icon="circle-user-round"></i><span id="profileLabel">游客</span><i data-icon="chevron-down"></i></button>
         </nav>
       </header>
       <p id="persistentStatus" class="notice" role="status" hidden></p>
-      <section class="hero" aria-labelledby="quickTitle">
-        <img class="hero-art" src="/assets/ai-duo.webp" alt="" fetchpriority="high" width="1705" height="922">
-        <div class="hero-content">
-          <h1 id="quickTitle">挑战 AI</h1>
-          <p id="practiceSummary">标准难度 · 叫分制 · 1 局</p>
-          <div class="hero-actions">
-            <button id="quickStart" class="btn start" data-online><i data-icon="play"></i>开始对局</button>
-            <button id="practiceSettings" class="btn customize" aria-label="对局设置" aria-haspopup="dialog"><i data-icon="sliders-horizontal"></i><span>对局设置</span></button>
-          </div>
+      <section class="entry" aria-labelledby="hallTitle">
+        <div class="entry-cards" aria-hidden="true" id="entryCards"></div>
+        <h1 id="hallTitle">牌桌大厅</h1>
+        <div class="entry-actions">
+          <button id="openCreate" class="btn" aria-haspopup="dialog" data-online><i data-icon="plus"></i>创建牌桌</button>
+          <form id="joinForm" aria-label="凭房间号加入" novalidate>
+            <label class="sr-only" for="joinCode">房间号</label>
+            <input id="joinCode" class="room-code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go" placeholder="输入房间号" aria-describedby="joinError" required>
+            <button type="submit" id="joinBtn" class="btn" data-online>入座</button>
+            <button type="button" id="watchCodeBtn" class="btn"><i data-icon="eye"></i>观战</button>
+          </form>
         </div>
+        <p id="joinError" role="alert"></p>
       </section>
-      <nav class="shortcuts" aria-label="更多玩法">
-        <button id="openCreate" class="shortcut panel" aria-haspopup="dialog">
-          <span class="shortcut-icon green"><i data-icon="circle-plus"></i></span>
-          <span><strong>创建牌桌</strong><small>邀请好友或添加 AI</small></span><i data-icon="chevron-right"></i>
-        </button>
-        <button id="openJoin" class="shortcut panel" aria-haspopup="dialog">
-          <span class="shortcut-icon blue"><i data-icon="door-open"></i></span>
-          <span><strong>加入牌桌</strong><small>输入房间号入座</small></span><i data-icon="chevron-right"></i>
-        </button>
-        <a class="shortcut panel" href="/watch.html?demo=1">
-          <span class="shortcut-icon purple"><i data-icon="monitor-play"></i></span>
-          <span><strong>AI 表演赛</strong><small>看三位 AI 过招</small></span><i data-icon="chevron-right"></i>
-        </a>
-      </nav>
       <section class="directory" aria-labelledby="publicTitle">
         <div class="section-title">
           <h2 id="publicTitle">公开牌桌 <span id="roomCount"></span></h2>
-          <div class="row">
-            <a class="btn plain" href="/watch.html"><i data-icon="eye"></i>凭房号观战</a>
-            <button class="icon-btn" id="refreshRooms" aria-label="刷新牌桌" title="刷新牌桌"><i data-icon="refresh-cw"></i></button>
-          </div>
+          <button class="icon-btn" id="refreshRooms" aria-label="刷新牌桌" title="刷新牌桌"><i data-icon="refresh-cw"></i></button>
         </div>
         <div id="roomsList" class="panel room-list" aria-live="polite"><p class="empty">正在获取牌桌…</p></div>
       </section>
@@ -65,7 +49,7 @@
     <section id="roomPanel" class="room-shell" aria-label="我的牌桌" hidden>
       <header class="table-header">
         <button class="btn plain" id="leaveBtn"><i data-icon="arrow-left"></i>离桌</button>
-        <button class="room-badge" id="roomBadge" title="查看房间号与邀请链接"></button>
+        <button class="room-badge" id="roomBadge" aria-haspopup="dialog" title="查看房间号与邀请链接"></button>
         <nav aria-label="牌桌工具">
           <button class="icon-btn" id="muteBtn" aria-label="开启回合提示音"><i data-icon="volume-x"></i></button>
           <button class="nav-item" id="scoresBtn" aria-label="对局记录"><i data-icon="history"></i><span>对局记录</span></button>
@@ -75,7 +59,7 @@
       <section id="waitingRoom" class="waiting" aria-labelledby="waitTitle">
         <div class="section-title">
           <h1 id="waitTitle">等待开局</h1>
-          <button class="btn secondary" id="inviteBtn"><i data-icon="user-round-plus"></i>邀请好友</button>
+          <span class="muted" id="seatCount"></span>
         </div>
         <div id="waitingSlots" class="waiting-slots"></div>
         <div class="panel waiting-options">
@@ -84,6 +68,7 @@
         </div>
         <div class="waiting-actions">
           <p id="waitingStatus" class="muted" role="status"></p>
+          <button id="inviteBtn" class="btn primary" aria-haspopup="dialog" hidden><i data-icon="user-round-plus"></i>邀请入座</button>
           <button id="readyBtn" class="btn primary" data-online>准备</button>
           <button id="startGameBtn" class="btn primary" hidden>开始对局</button>
         </div>
@@ -108,25 +93,6 @@
     <button type="button" id="logoutBtn" class="btn plain danger block" hidden><i data-icon="log-out"></i>退出登录</button>
   </dialog>
 
-  <dialog id="settingsPanel" aria-labelledby="practiceTitle" hidden>
-    <div class="sheet-head"><h2 id="practiceTitle">对局设置</h2><button class="icon-btn" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-    <form id="practiceForm">
-      <fieldset><legend>AI 难度</legend>
-        <div class="segments">
-          <label><input type="radio" name="difficulty" value="easy">轻松</label>
-          <label><input type="radio" name="difficulty" value="normal" checked>标准</label>
-          <label><input type="radio" name="difficulty" value="hard">高手</label>
-        </div>
-      </fieldset>
-      <label for="practiceBid">叫地主方式</label>
-      <select id="practiceBid"><option value="score">叫分制</option><option value="rob">叫抢制</option></select>
-      <label for="practiceRounds">对局数</label>
-      <input id="practiceRounds" type="number" inputmode="numeric" min="1" max="30" value="1" required>
-      <p class="note">1–30 局。两位 AI 只看自己的手牌，对局不会出现在公开列表里。</p>
-      <button class="btn primary block">保存设置</button>
-    </form>
-  </dialog>
-
   <dialog id="createPanel" aria-labelledby="createTitle" hidden>
     <div class="sheet-head"><h2 id="createTitle">创建牌桌</h2><button class="icon-btn" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
     <form id="createForm">
@@ -138,17 +104,6 @@
       <p class="note">隐藏后，知道房间号的人仍能加入或观战。</p>
       <p class="error" role="alert"></p>
       <button class="btn primary block" id="createBtn" data-online>创建牌桌</button>
-    </form>
-  </dialog>
-
-  <dialog id="joinPanel" aria-labelledby="joinTitle" hidden>
-    <div class="sheet-head"><h2 id="joinTitle">加入牌桌</h2><button class="icon-btn" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
-    <form id="joinForm">
-      <label for="joinCode">房间号</label>
-      <input id="joinCode" class="room-code" maxlength="8" autocomplete="off" autocapitalize="characters" placeholder="输入房间号" required>
-      <p class="error" role="alert"></p>
-      <button id="joinBtn" class="btn primary block" data-online>入座</button>
-      <button id="watchCodeBtn" type="button" class="btn plain block"><i data-icon="eye"></i>只观战</button>
     </form>
   </dialog>
 

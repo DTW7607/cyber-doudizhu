@@ -52,7 +52,7 @@ async function harness(t, env = {}) {
     w.matchMedia = () => ({matches:false, addEventListener(){}, removeEventListener(){}});
     w.HTMLElement.prototype.scrollIntoView = () => {};
     for (const script of w.document.querySelectorAll('script[src]')) w.eval(asset(script.getAttribute('src')));
-    if (entry.pathname === '/') await until(() => !$('quickStart').disabled, 'online lobby');
+    if (entry.pathname === '/') await until(() => !$('openCreate').disabled, 'online lobby');
     return app;
   }
   return {server, page};

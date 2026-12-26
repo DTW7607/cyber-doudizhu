@@ -18,7 +18,7 @@
         <nav><a href="/" class="btn plain"><i data-icon="arrow-left"></i>返回大厅</a></nav>
       </header>
       <section class="watch-entry panel">
-        <div><h1>观战</h1><p class="muted">无需登录，不占座位。只展示公开牌面和剩余张数。</p></div>
+        <div><h1>观战</h1><p class="muted">观战不占座位，仅显示公开牌面与剩余张数。</p></div>
         <form id="watchForm" class="row">
           <label class="sr-only" for="watchCode">房间号</label>
           <input id="watchCode" class="room-code" placeholder="输入房间号" autocomplete="off" autocapitalize="characters" maxlength="8" required>
@@ -26,10 +26,6 @@
         </form>
       </section>
       <p id="persistentStatus" class="notice" role="status" hidden></p>
-      <a class="shortcut panel watch-show" href="/watch.html?demo=1">
-        <span class="shortcut-icon purple"><i data-icon="monitor-play"></i></span>
-        <span><strong>AI 表演赛</strong><small>观看三位 AI 完成一局，可暂停、回看和调整速度</small></span><i data-icon="chevron-right"></i>
-      </a>
       <section class="directory" aria-labelledby="publicTitle">
         <div class="section-title">
           <h2 id="publicTitle">公开牌桌 <span id="roomCount"></span></h2>
@@ -59,22 +55,6 @@
       </section>
       <section id="watchStage" class="game-stage" aria-label="观战牌桌" hidden>
         <div id="boardArea"></div>
-        <div id="playback" role="group" aria-label="表演赛播放控制" hidden>
-          <div class="controls">
-            <button class="icon-btn" id="previous" title="上一步" aria-label="上一步"><i data-icon="skip-back"></i></button>
-            <button class="icon-btn" id="togglePlay" title="暂停" aria-label="暂停"><i data-icon="pause"></i></button>
-            <button class="icon-btn" id="next" title="下一步" aria-label="下一步"><i data-icon="skip-forward"></i></button>
-          </div>
-          <div class="timeline">
-            <input type="range" aria-label="回放进度" id="seek" min="0" max="1" step="1" value="0">
-            <span id="progress"></span>
-          </div>
-          <select aria-label="播放速度" id="speed">
-            <option value="0.5">0.5×</option><option value="1" selected>1×</option>
-            <option value="2">2×</option><option value="4">4×</option>
-          </select>
-          <button id="newDemo" class="btn plain"><i data-icon="refresh-cw"></i>换一局</button>
-        </div>
       </section>
     </section>
   </main>

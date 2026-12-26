@@ -50,7 +50,7 @@
   }
   function portrait(index) {
     const p = person(index);
-    if (p.vacant || bidding()) return `<span class="ddz-avatar">${icon(p.vacant ? 'armchair' : p.isBot ? 'bot' : 'user-round')}</span>`;
+    if (p.vacant || bidding()) return `<span class="ddz-avatar">${icon(p.vacant ? 'armchair' : 'user-round')}</span>`;
     const type = state.landlord === index ? 'landlord' : 'farmer';
     return `<img class="ddz-avatar" src="/assets/${type}.webp" alt="" width="68" height="68">`;
   }
@@ -67,7 +67,7 @@
     return `<div class="ddz-seat ${active ? 'active' : ''} ${own ? 'self' : ''} ${side === '地主' ? 'landlord' : ''}">
       ${portrait(index)}
       <div class="ddz-person">
-        <div class="ddz-name">${p.isBot ? '<span class="ddz-ai">AI</span>' : ''}<strong class="ellipsis" title="${escape(p.name)}">${escape(displayName)}</strong></div>
+        <div class="ddz-name"><strong class="ellipsis" title="${escape(p.name)}">${escape(displayName)}</strong></div>
         <div class="ddz-role"><span>${info}</span> <span class="${own ? 'ddz-self-score' : 'ddz-seat-score'}"><b>${signed(score)}</b> 分</span></div>
       </div>
       <span class="ddz-remaining ${count <= 2 ? 'low' : ''}" aria-label="剩余 ${count} 张">${icon('gallery-horizontal-end')}${count} 张</span>
@@ -91,15 +91,16 @@
 
   function paused() {
     const absent = players.filter(p => p.vacant || p.online === false);
-    const note = absent.map(p => p.vacant ? '等待牌友入座' : `${escape(p.name)} 已离线 · ${away(p)}`);
-    const open = absent.find(p => p.vacant);
+    const vacancies = absent.filter(p => p.vacant).length;
+    const note = absent.filter(p => !p.vacant).map(p => `${escape(p.name)} 已离线 · ${away(p)}`);
+    if (vacancies) note.push(`等待 ${vacancies} 位玩家接替空位`);
     const dissolution = table?.dissolution;
     const agreed = dissolution?.votes?.includes(self);
+    if (absent.length === 3) note.push('保留的座位全部到期后，牌桌自动关闭。');
+    else if (dissolution?.eligible && !options.watching) note.push('两人同意后关桌，本局不计分。');
+    else if (!vacancies) note.push('留座到期后，其他玩家可以接替。');
     let tools = '';
-    if (!options.watching && open) {
-      tools += '<button class="felt-btn" data-action="invite">邀请好友</button>';
-      if (person(self).isHost) tools += `<button class="felt-btn play" data-action="add" data-seat="${open.index}">添加 AI</button>`;
-    }
+    if (!options.watching && vacancies) tools += '<button class="felt-btn play" data-action="invite">邀请入座</button>';
     if (!options.watching && dissolution?.eligible) tools += `<button class="felt-btn" data-action="dissolve">${agreed ? '撤回同意' : '同意解散'}（${dissolution.votes.length}/2）</button>`;
     return `<div class="ddz-pause-banner" role="status"><h2>对局暂停</h2><p>${note.join('<br>') || '等待三人在线'}</p>
       ${tools ? `<div class="felt-row">${tools}</div>` : ''}</div>`;
@@ -137,8 +138,9 @@
     const last = state.lastPlay;
     if (!last) {
       const recent = state.actions?.at(-1);
-      const notice = recent?.kind === 'pass' ? '两家不出' : '地主先出牌';
-      return `<div class="ddz-bidding"><h2>${notice}</h2><p>由${escape(name(state.currentPlayer))}自由出牌</p></div>`;
+      const lead = escape(name(state.currentPlayer));
+      const notice = recent?.kind === 'pass' ? `两家不出，由${lead}领出` : '地主先出牌';
+      return `<div class="ddz-bidding"><h2>${notice}</h2></div>`;
     }
     return `<div class="ddz-last-play ${last.cards.length > 9 ? 'overlap' : last.cards.length > 5 ? 'mobile-overlap' : ''}"><p>${escape(name(last.player))} · ${types[last.play.type]}</p>${cardsHTML(last.cards.slice().sort(compare))}</div>`;
   }
@@ -179,7 +181,7 @@
     if (state.phase === 'roundEnd') return control('next', '下一局', 'play');
     if (state.phase === 'over') {
       const host = person(self).isHost;
-      const back = table?.options?.mode !== 'practice' ? control('waiting', '返回准备区') : '';
+      const back = control('waiting', '返回准备区');
       const restart = state.totalRounds === 1 ? '再来一局' : '再来一场';
       return control('leave', '返回大厅') + back + (fullTable() ? control('again', host ? restart : '请求再来', 'play') : '');
     }
@@ -203,7 +205,7 @@
     const mine = tally?.votes?.[self];
     return `<details class="ddz-vote"><summary>${yes ? '加局 ' + yes + '/3' : '加局'}${icon('plus')}</summary>
       <div class="ddz-vote-content">
-        <strong>追加 3 局</strong><p>已同意 ${yes}/3，三人同意后生效。AI 会跟随赞成票。</p>
+        <strong>追加 3 局</strong><p>已同意 ${yes}/3，三人同意后生效。</p>
         <div class="row">${control('yes', mine === 'yes' ? '已同意' : '同意', 'play', mine === 'yes')}${control('no', '不同意', '', mine === 'no')}</div>
       </div></details>`;
   }
@@ -263,7 +265,7 @@
       rob:() => send({rob:true}), noRob:() => send({passRob:true}),
       next:() => send({action:'next_round'}),
       leave:options.leave, again:options.again, waiting:options.returnToRoom,
-      add:() => options.addBot(Number(button.dataset.seat)), invite:options.invite,
+      invite:options.invite,
       dissolve:() => options.vote(!table.dissolution.votes.includes(self)),
     };
     if (key === 'yes' || key === 'no') {

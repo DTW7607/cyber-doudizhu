@@ -1,4 +1,4 @@
-/* Shared presentation for players, anonymous spectators and replays. */
+/* Shared presentation for players and anonymous spectators. */
 (function () {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -6,7 +6,6 @@
     ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
   const icon = name => `<svg class="icon icon-${name}" aria-hidden="true" focusable="false"><use href="/assets/icons.svg#${name}"></use></svg>`;
   const signed = n => n > 0 ? '+' + n : String(n ?? 0);
-  const difficulties = { easy:'轻松', normal:'标准', hard:'高手' };
   const bids = { score:'叫分制', rob:'叫抢制' };
   const types = {
     single:'单张', pair:'对子', triple:'三张', triple_one:'三带一', triple_two:'三带二',
@@ -106,20 +105,19 @@
     }
   }
   function directory(rooms, watchOnly = false) {
-    $('roomCount').textContent = rooms.length || '';
+    $('roomCount').textContent = rooms.length ? String(rooms.length) : '';
     const list = $('roomsList');
     if (!rooms.length) {
-      list.innerHTML = `<div class="empty">${icon('armchair')}<strong>暂无公开牌桌</strong>
-        <span>${watchOnly ? '有房间号可以直接观战，也可以看 AI 表演赛。' : '创建一桌邀请好友，或输入房间号加入'}</span></div>`;
+      list.innerHTML = `<div class="empty">${icon('gallery-horizontal-end')}<strong>暂无公开牌桌</strong>
+        <span>${watchOnly ? '有房间号可直接观战。' : '新开的公开牌桌会自动显示在这里。'}</span></div>`;
       return;
     }
     const focused = list.contains(document.activeElement) ? document.activeElement.id : '';
     list.innerHTML = rooms.map(room => {
       const id = escape(room.roomId);
       const seats = room.seats.filter(p => !p.vacant).map(p => {
-        const bot = room.botSeats?.includes(p.index);
-        const name = (bot ? 'AI · ' : '') + p.name + (!p.online ? '（离线）' : '');
-        return `<span>${icon(bot ? 'bot' : 'user-round')}<b class="ellipsis" title="${escape(name)}">${escape(name)}</b></span>`;
+        const name = p.name + (!p.online ? '（离线）' : '');
+        return `<span>${icon('user-round')}<b class="ellipsis" title="${escape(name)}">${escape(name)}</b></span>`;
       }).join('');
       const action = room.status === 'paused' ? '接替' : '入座';
       const progress = room.currentRound ? `第 ${room.currentRound}/${room.totalRounds} 局` : `${room.totalRounds || 3} 局`;
@@ -135,17 +133,14 @@
     if (focused) $(focused)?.focus({ preventScroll: true });
   }
   function waiting(target, players, me = -1) {
-    const host = players.some(p => p.index === me && p.isHost);
     target.innerHTML = [0,1,2].map(index => {
       const p = players.find(p => p.index === index && !p.vacant);
       const own = me === index;
-      const style = !p ? 'free' : p.isBot ? 'ai' : own ? 'own' : '';
-      const avatar = !p ? 'armchair' : p.isBot ? 'bot' : p.isHost ? 'crown' : 'user-round';
-      const sub = !p ? '等待入座' : p.isBot ? difficulties[p.difficulty] + ' AI' :
-        (p.isHost ? '房主' : '牌友') + (own ? ' · 我' : '');
+      const style = !p ? 'free' : own ? 'own' : '';
+      const avatar = !p ? 'armchair' : p.isHost ? 'crown' : 'user-round';
+      const sub = !p ? '等待入座' : (p.isHost ? '房主' : '玩家') + (own ? ' · 我' : '');
       let detail;
-      if (!p) detail = host ? `<button class="btn secondary" data-add="${index}">${icon('plus')}添加 AI</button>` : '';
-      else if (p.isBot && host) detail = `<button class="btn neutral" data-remove="${index}">移除 AI</button>`;
+      if (!p) detail = '';
       else if (!p.online) detail = `<span class="wait-state offline">${away(p)}</span>`;
       else if (p.ready || p.isHost) detail = `<span class="wait-state ok">${p.isHost && !p.ready ? '在线' : '已准备'}</span>`;
       else detail = '<span class="wait-state">未准备</span>';
@@ -172,7 +167,7 @@
       <h3>计分与续局</h3>
       <p>底分 1。叫分确定初始倍数，炸弹、王炸、春天和反春天各翻倍，最高 128 倍。地主得失是每名农民的两倍。最后一局三人都同意，可追加 3 局。积分跟随本桌座位。</p>
       <h3>离线与离桌</h3>
-      <p>临时断线会留座，超时自动释放，三人未到齐时对局暂停。主动离桌立即让出座位，其他人可接手余牌和本桌积分。所有真人离桌后本桌关闭。</p>
+      <p>临时断线会留座，超时自动释放，三人未到齐时对局暂停。主动离桌立即让出座位，其他人可接手余牌和本桌积分。最后一个座位释放后，牌桌自动关闭。</p>
     </div>`);
   }
 
@@ -220,6 +215,6 @@
   }
   for (const btn of document.querySelectorAll('[data-rules]')) btn.onclick = rules;
   function dispose() { clearTimeout(toastTimer); clearTimeout(clockTimer); }
-  window.DDZUI = { $, escape, icon, signed, difficulties, bids, types, actionText, roomCode,
+  window.DDZUI = { $, escape, icon, signed, bids, types, actionText, roomCode,
     toast, notice, showError, network, close, open, sheet, copy, directory, syncClock, away, records, waiting, dispose };
 })();
