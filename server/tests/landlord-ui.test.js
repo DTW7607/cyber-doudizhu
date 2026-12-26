@@ -74,7 +74,17 @@ test('single-page identity, three humans, extension, replacement, sign-out and l
   const vacancy = (await (await fetch(server.origin + '/api/rooms')).json()).rooms.find(r => r.roomId === id);
   assert.equal(vacancy.canJoin, true);
   const replacement = await login(await page(), 'UI-Replacement');
-  await join(replacement, id);
+  replacement.$('openJoin').click();
+  replacement.$('joinCode').value = id;
+  replacement.submit('joinForm');
+  await until(() => !replacement.w._gnMoveBusy && replacement.$('replaceSeat'));
+  assert.match(replacement.$('dialogBody').textContent, /手牌和积分/);
+  assert.equal(server.snapshot().rooms[0].players.length, 2);
+  replacement.find('#dialogBody [data-close]').click();
+  await until(() => replacement.find('[data-join][data-replace]'));
+  replacement.find('[data-join][data-replace]').click();
+  assert.equal(server.snapshot().rooms[0].players.length, 2);
+  replacement.$('replaceSeat').click();
   await until(() => replacement.$('ddzHand') && !a.find('.ddz-pause-banner'));
   assert.equal(a.w.document.querySelectorAll('.ddz-seat-score').length, 2);
   assert.equal(a.w.document.querySelectorAll('.ddz-turn-clock').length, 1);
@@ -151,6 +161,13 @@ test('waiting room invitations, AI management, disconnect, resume and expiry upd
   p.$('inviteBtn').click();
   assert.equal(p.find('.invite .code').textContent, id);
   assert.match(p.find('.invite img').src, new RegExp('/qr\\?room=' + id));
+  assert.match(p.find('.invite').textContent, /仅限本机/);
+  const clipboard = [];
+  p.w.navigator.clipboard = {writeText: async text => { clipboard.push(text); }};
+  p.$('shareLinkBtn').click();
+  await until(() => p.$('copyState').textContent === '已复制');
+  assert.deepEqual(clipboard, [server.origin + '/?room=' + id]);
+  assert.match(p.find('.invite').textContent, /仅限本机/);
   p.find('#infoDialog [data-close]').click();
   p.$('editRoom').click();
   p.$('roundCount').value = '2';
@@ -185,6 +202,21 @@ test('waiting room invitations, AI management, disconnect, resume and expiry upd
   assert.equal(server.snapshot().rooms[0].players.length, 1, 'no silent reclaim of a released seat');
   p.$('leaveBtn').click();
   await until(() => !p.w._gnMoveBusy && server.snapshot().rooms.length === 0);
+});
+
+test('QR and share URL retain the public scheme behind an HTTPS reverse proxy', async t => {
+  const {server} = await harness(t);
+  const qr = require('qrcode');
+  const link = server.origin + '/api/share-url?room=ab23';
+  const to = server.origin.replace('http:', 'https:') + '/?room=AB23';
+  const headers = {'x-forwarded-proto':'https, http'};
+  assert.equal((await (await fetch(link)).json()).url, server.origin + '/?room=AB23');
+  assert.equal((await (await fetch(link,{headers})).json()).url, to);
+  const response = await fetch(server.origin + '/qr?room=AB23', {headers});
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.compare(Buffer.from(await response.arrayBuffer()),
+    await qr.toBuffer(to, {width:256,margin:2})), 0);
+  assert.equal((await fetch(server.origin + '/qr?room=bad%2Fid')).status, 400);
 });
 
 test('AI invitation builds the correct local MCP configuration and a token-free room instruction', async t => {

@@ -238,6 +238,7 @@ form .note { margin-top: 8px }
 .invite .code { font-size: 2.125rem; font-weight: 680 }
 .invite .row { flex-wrap: wrap; justify-content: center }
 .invite .note { text-align: center }
+.invite #copyState:empty { display: none }
 .records { display: grid; gap: 18px }
 .records h3 { margin-bottom: 6px }
 .records table { border-collapse: collapse; width: 100%; text-align: right; font-size: .9rem }

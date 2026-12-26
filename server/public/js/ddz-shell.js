@@ -265,13 +265,23 @@
     return run(async () => {
       if (!profile) await request('identify', { guest: true });
       if (identitySeat) return resume();
-      await request(type, data);
+      try { await request(type, data); }
+      catch (e) {
+        if (e.code === 'CONFIRM_VACANCY') return confirmReplacement(data.roomId);
+        throw e;
+      }
     });
   }
-  function join(roomId) {
+  function confirmReplacement(id) {
+    ui.sheet('接替空位？', `<p>你将接手牌桌 ${escape(id)} 上空位的手牌和积分。</p>
+      <button class="btn primary block" id="replaceSeat" data-online>接替入座</button>
+      <button class="btn plain block" data-close>取消</button>`);
+    $('replaceSeat').onclick = () => join(id, true);
+  }
+  function join(roomId, acceptVacancy = false) {
     const code = ui.roomCode(roomId);
     if (!code) return ui.showError('请输入有效的房间号。');
-    return openTable('join_room', { roomId: code });
+    return openTable('join_room', { roomId: code, acceptVacancy });
   }
   function forgetInvite() {
     if (pendingInvite == null) return;
@@ -317,12 +327,15 @@
   function invite() {
     if (room.options.mode === 'practice') {
       return ui.sheet('挑战 AI', `<p>${ui.difficulties[room.options.difficulty]}难度 · ${ui.bids[room.options.bidMode]} · ${room.state.totalRounds} 局</p>
-        <p class="note">本桌仅在你的设备上列出。断线后留座 ${room.reconnectGraceMs / 1000} 秒。</p>`);
+        <p class="note">练习桌不会在大厅公开列出。断线后留座 ${room.reconnectGraceMs / 1000} 秒。</p>`);
     }
     const id = room.roomId, url = location.origin + '/?room=' + encodeURIComponent(id);
+    const local = /^(?:localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(location.hostname);
     ui.sheet('邀请好友', `<div class="invite">
       <img src="/qr?room=${encodeURIComponent(id)}" width="200" alt="扫码加入本桌">
-      <p class="code">${escape(id)}</p><p class="note" id="copyState" role="status">扫码或输入房间号，加入同一张牌桌。</p>
+      <p class="code">${escape(id)}</p>
+      ${local ? '<p class="note">当前链接和二维码仅限本机。跨设备邀请请用局域网或公网地址打开大厅。</p>' : ''}
+      <p class="note" id="copyState" role="status">${local ? '' : '扫码或输入房间号，加入同一张牌桌。'}</p>
       <div class="row"><button class="btn neutral" id="copyCode">复制房间号</button>
       <button class="btn primary" id="shareLinkBtn">${icon('link')}${navigator.share ? '分享邀请' : '复制链接'}</button></div>
       <div class="row">
@@ -330,6 +343,10 @@
         <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
       </div>
     </div>`);
+    $('dialogBody').querySelector('img').onerror = event => {
+      event.target.hidden = true;
+      if (event.target.isConnected) $('copyState').textContent = '二维码加载失败，请复制链接或房间号。';
+    };
     $('copyCode').onclick = () => ui.copy(id, $('copyState'));
     $('shareLinkBtn').onclick = async () => {
       if (navigator.share) {
@@ -437,11 +454,8 @@
     const button = event.target.closest('[data-join]');
     if (!button) return;
     const id = button.dataset.join;
-    if (button.textContent !== '接替') return join(id);
-    ui.sheet('接替空位？', `<p>你将接手牌桌 ${escape(id)} 上空位的手牌和积分。</p>
-      <button class="btn primary block" id="replaceSeat" data-online>接替入座</button>
-      <button class="btn plain block" data-close>取消</button>`);
-    $('replaceSeat').onclick = () => join(id);
+    if (button.hasAttribute('data-replace')) return confirmReplacement(id);
+    return join(id);
   };
   $('refreshRooms').onclick = () => run(async () => { await request('subscribe_rooms'); ui.toast('已刷新牌桌'); });
   $('waitingSlots').onclick = e => {

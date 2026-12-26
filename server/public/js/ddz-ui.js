@@ -129,7 +129,7 @@
         <div class="room-seats">${seats}</div>
         <div class="row room-ctas">
           <a class="btn ${watchOnly ? 'secondary' : 'plain'}" href="/watch.html?room=${encodeURIComponent(room.roomId)}" id="watch-${id}" aria-label="观战 ${id}">观战</a>
-          ${room.canJoin && !watchOnly ? `<button class="btn primary" id="join-${id}" data-join="${id}" aria-label="${action} ${id}">${action}</button>` : ''}
+          ${room.canJoin && !watchOnly ? `<button class="btn primary" id="join-${id}" data-join="${id}" ${room.status === 'paused' ? 'data-replace' : ''} aria-label="${action} ${id}">${action}</button>` : ''}
         </div></article>`;
     }).join('');
     if (focused) $(focused)?.focus({ preventScroll: true });

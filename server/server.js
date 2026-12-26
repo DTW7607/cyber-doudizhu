@@ -42,9 +42,16 @@ app.get('/api/room-exists/:roomId',(req,res)=>res.set('Cache-Control','no-store'
 function shareUrl(req) {
   const room=typeof req.query.room==='string'?req.query.room.trim().toUpperCase():'';
   if(!/^[A-Z0-9]{1,8}$/.test(room))return null;
-  const host=/^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(req.get('host')||'')?req.get('host'):'localhost:'+activePort;
-  return `${req.protocol}://${host}/?room=${encodeURIComponent(room)}`;
+  const authority = req.get('host') || '';
+  const host = /^(?:[A-Za-z0-9.-]+|\[[a-f0-9:.]+\])(:\d{1,5})?$/i.test(authority)
+    ? authority : 'localhost:' + activePort;
+  // TLS can terminate at a reverse proxy. Accept only the external HTTPS
+  // scheme for display here, without trusting forwarded hosts or client IPs.
+  const forwarded = req.get('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  const scheme = forwarded === 'https' ? 'https' : req.protocol;
+  return `${scheme}://${host}/?room=${encodeURIComponent(room)}`;
 }
+app.use(['/api/share-url', '/qr'], (req,res,next) => { res.set('Cache-Control','no-store'); next(); });
 app.get('/api/share-url',(req,res)=>{const url=shareUrl(req);if(!url)return res.status(400).json({error:'missing room'});res.json({url});});
 app.get('/qr',async(req,res)=>{
   const url=shareUrl(req);if(!url)return res.status(400).send('missing room');

@@ -503,6 +503,11 @@ class Tables {
         if(!room)return fail('ROOM_NOT_FOUND','房间不存在。');
         if (!seat && room.phase === 'playing' && finished(room)) return fail('GAME_OVER', '本桌已结束，请等待房主返回准备区。');
         if(!seat && occupied(room)>=3)return fail('GAME_STARTED','牌桌已满，可以选择观战。');
+        // Web clients ask to confirm inheriting an in-progress hand, even
+        // when entering by code or when the directory changed after a click.
+        if (!seat && room.phase === 'playing' && data.acceptVacancy === false) {
+          return fail('CONFIRM_VACANCY', '本桌已开局，请确认是否接手空位的手牌和积分。');
+        }
       }
       const old=this.seat(ws.identity);
       let info;
