@@ -67,8 +67,10 @@ export async function launch(config, { root = ROOT } = {}) {
       const env = { ...process.env, GAMENEST_URL: config.serverUrl };
       delete env.GAMENEST_IDENTITY_TOKEN;
       delete env.MCP_HTTP_PORT;
-      const child = spawn(process.execPath, [path.join(ROOT, 'server/mcp/server.js'), `--http=${port}`], {
-        env, stdio: ['ignore', log.fd, log.fd],
+      // The IPC channel closes even when the launcher is killed without a
+      // chance to run stop(). No player traffic is sent over this channel.
+      const child = spawn(process.execPath, [path.join(ROOT, 'server/mcp/server.js'), `--http=${port}`, '--referee'], {
+        env, stdio: ['ignore', log.fd, log.fd, 'ipc'],
       });
       children.push(child);
       let spawnError;

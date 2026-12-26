@@ -118,7 +118,7 @@ test('last explicit departure removes playing and completed tables and notifies 
  }
 });
 
-test('startup prunes legacy empty tables but preserves occupied offline games and identities exactly',async()=>{
+test('startup prunes old empty tables, retains resumable seats privately and never renews an offline deadline',async()=>{
  const s=await service();try{
   await table(s);await s.stop();
   const before=s.snapshot();
@@ -129,8 +129,9 @@ test('startup prunes legacy empty tables but preserves occupied offline games an
   await s.start();const after=s.snapshot();
   assert.deepEqual(after,{...before,rooms:[before.rooms[0]]});
   const rooms=(await(await fetch(s.origin+'/api/rooms')).json()).rooms;
-  assert.equal(rooms.length,1);assert.equal(rooms[0].playerCount,3);
-  assert.ok(rooms[0].seats.every(p=>!p.online && !p.vacant));
+  assert.deepEqual(rooms, [], 'a room with nobody online is not an invitation to join');
+  assert.equal(after.rooms[0].players.length,3);
+  assert.ok(after.rooms[0].players.every(p=>Number.isFinite(p.disconnectedAt)));
   const mtime=fs.statSync(s.file).mtimeMs;await s.stop();await s.start();
   assert.equal(fs.statSync(s.file).mtimeMs,mtime,'cleanup is idempotent');
  }finally{await s.close();}

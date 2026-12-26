@@ -85,6 +85,13 @@ test('三席 MCP 预检、首次接入、同桌操作、会话隔离及退出', 
     }
     await assert.rejects(() => launch(config, { root }), /EEXIST/);
     await running.stop();
+    for (let retry = 0; retry < 50; retry++) {
+      const { rooms } = await fetch(`http://127.0.0.1:${port}/api/rooms`).then(r => r.json());
+      if (!rooms.length) break;
+      await delay(20);
+    }
+    const finalLobby = await fetch(`http://127.0.0.1:${port}/api/rooms`).then(r => r.json());
+    assert.deepEqual(finalLobby.rooms, [], '三个 MCP 关闭后，牌桌应立即退出公开列表');
     const manifest = JSON.parse(await fs.readFile(path.join(running.runtime, 'manifest.json'), 'utf8'));
     assert.equal(manifest.status, 'stopped');
     for (const p of players) {
@@ -113,4 +120,33 @@ test('远端不可达时清理已启动的全部 MCP', { timeout: 30000 }, async
     assert.equal(manifest.status, 'stopped');
     for (const player of manifest.players) assert.throws(() => process.kill(player.pid, 0), /ESRCH/);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('裁判连接意外消失时，三个 MCP 均退出且不再占用大厅', { timeout: 30000 }, async t => {
+  const { service } = await import('../../server/tests/helpers/service.js');
+  const game = await service();
+  let match;
+  t.after(async () => {
+    try { await match?.stop(); } finally { await game.close(); }
+  });
+  const root = game.dir;
+  await fs.copyFile(path.join(ROOT, '游戏要求模板.md'), path.join(root, '游戏要求模板.md'));
+  match = await launch({ ...base, serverUrl: game.origin.replace('http:', 'ws:') }, { root });
+  const call = async (i, name, args) => unwrap(await invoke(match.manifest.players[i].endpoint, name, args));
+  const room = await call(0, 'create_room', { game: 'doudizhu', name: base.players[0] });
+  for (const i of [1, 2]) await call(i, 'join_room', { roomId: room.roomId, name: base.players[i] });
+  const directory = await game.client();
+  await directory.call('subscribe_rooms');
+  const before = await directory.wait('room_list');
+  assert.equal(before.rooms[0].playerCount, 3);
+  const spectator = await game.client();
+  await spectator.call('watch_room', {roomId: room.roomId});
+  // Simulate the IPC EOF that the children observe when the parent vanishes.
+  const exits = match.children.map(child => once(child, 'exit'));
+  for (const child of match.children) child.disconnect();
+  await Promise.all(exits);
+  await directory.wait('room_list', m => m.rooms.length === 0);
+  // A socket stops advertising online during CLOSING, before its close event.
+  await spectator.wait('player_left', m => m.players.every(p => p.disconnectedAt > 0));
+  assert.ok(game.snapshot().rooms[0].players.every(p => p.disconnectedAt > 0));
 });

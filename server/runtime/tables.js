@@ -5,11 +5,10 @@ const game = require('../games/doudizhu');
 const { maskView } = require('../games/lib/hidden');
 const zh = require('../lang/server-zh');
 const { StateStore } = require('./state-store');
+const { Presence, finished, online } = require('./presence');
 const normalizeName = v => typeof v === 'string' ? v.normalize('NFKC').replace(/\s+/gu, ' ').trim() : '';
 const nameKey = v => normalizeName(v).toLowerCase();
 const freshToken = () => crypto.randomBytes(32).toString('base64url');
-const finished = r => r.state && (r.state.winner != null || r.state.phase === 'over');
-const online = (ws, p) => ws.readyState === 1 && !ws.revoked && !p.disconnectedAt;
 const validName = n => n && [...n].length <= 16 && !/[<>\u0000-\u001f\u007f\p{Cf}]/u.test(n);
 const mutationTypes = new Set(['identify','logout','create_room','join_room','set_name','set_avatar','player_ready','start_game','set_option','set_private','game_move','leave_room','dissolve_vote','return_to_room','game_restart']);
 
@@ -23,15 +22,20 @@ class Tables {
     this.byName = new Map();
     this.effects = null;
     this.failed = false;
-    this.offlineVoteMs = process.env.NODE_ENV === 'test' ? Number(process.env.TEST_OFFLINE_VOTE_MS || 120000) : 120000;
+    this.presence = new Presence();
+    this.disconnectedRooms = new Set();
+    const now = Date.now();
     const saved = this.store.load();
-    // Older releases retained empty playing tables. Remove only genuinely vacant
-    // tables; disconnected occupants still have saved seats and must survive.
-    const occupiedRooms = saved.rooms.filter(room => room.players.length > 0);
-    if (occupiedRooms.length !== saved.rooms.length) {
-      saved.rooms = occupiedRooms;
-      this.store.save(saved); // Preserve every occupied table and identity verbatim.
-    }
+    let changed = false;
+    saved.rooms = saved.rooms.filter(room => {
+      for (const player of room.players) {
+        const at = this.presence.restore(player.disconnectedAt, now);
+        if (at !== player.disconnectedAt) changed = true;
+        player.disconnectedAt = at;
+      }
+      if (!room.players.length) changed = true;
+      return room.players.length > 0;
+    });
     // Keep unknown top-level fields so version-1 snapshots can be extended safely.
     this.extra = Object.fromEntries(Object.entries(saved).filter(([k]) => !['version','identities','rooms'].includes(k)));
     for (const [token, identity] of saved.identities) { this.identities.set(token, identity); this.byName.set(nameKey(identity.name), identity); }
@@ -40,12 +44,16 @@ class Tables {
         players: new Map(), readyPlayers: new Set(savedRoom.readyPlayers || []), votes: new Set(), host: null };
       for (const p of savedRoom.players) {
         const disconnected = { readyState: 3 };
-        const info = { ...p, disconnectedAt: Date.now() };
+        const info = { ...p };
         room.players.set(disconnected, info);
         if (p.index === savedRoom.hostIndex) room.host = disconnected;
       }
       this.rooms.set(room.id, room);
+      this.disconnectedRooms.add(room);
     }
+    // Drop expired seats before the first HTTP request or identity lookup.
+    this.sweep(now);
+    if (changed && !this.failed) this.store.save(this.snapshot());
   }
   snapshot() {
     return { ...this.extra, version: 1, identities: [...this.identities], rooms: [...this.rooms.values()].map(r => ({
@@ -83,22 +91,59 @@ class Tables {
     ws.lastActionError = { code, message: message || zh[code] || code };
     this.send(ws, { type: 'error', ...ws.lastActionError, ...(requestId ? { requestId } : {}) });
   }
-  paused(room) { return room.phase === 'playing' && [...room.players].filter(([ws,p]) => online(ws,p)).length < 3; }
-  dissolution(room) {
-    const off = [], on = [];
-    for (const [ws,p] of room.players) {
-      if (online(ws,p)) on.push(p.index);
-      else if (p.disconnectedAt && Date.now() - p.disconnectedAt >= this.offlineVoteMs) off.push(p.index);
-    }
-    return { eligible: room.players.size === 3 && on.length === 2 && off.length === 1, votes: [...room.votes], offlineSeats: off };
+  paused(room) {
+    return room.phase === 'playing' && !finished(room) &&
+      (room.players.size < 3 || [...room.players].some(([ws, p]) => !online(ws, p)));
   }
+  dissolution(room) { return this.presence.dissolution(room); }
+
+  // The timer and entry points share the exact same transition. Checking at
+  // entry prevents a reconnect just after expiry from racing a delayed timer.
+  sweep(now = Date.now()) {
+    if (this.failed || !this.disconnectedRooms.size) return;
+    const expired = new Map();
+    for (const room of this.disconnectedRooms) {
+      let disconnected = false;
+      for (const [ws, p] of room.players) {
+        if (p.disconnectedAt == null) continue;
+        disconnected = true;
+        if (now < this.presence.deadline(room, p)) continue;
+        if (!expired.has(room)) expired.set(room, []);
+        expired.get(room).push(ws);
+      }
+      if (!disconnected) this.disconnectedRooms.delete(room);
+      if (expired.has(room)) continue;
+      const eligible = this.presence.dissolution(room, now).eligible;
+      if (eligible !== !!room.lastEligible) {
+        room.lastEligible = eligible;
+        this.broadcast(room);
+      }
+    }
+    if (!expired.size) return;
+    this.transaction(() => {
+      for (const [room, sockets] of expired) {
+        // Evict a whole batch before publishing. Watchers must never see an
+        // intermediate table with an already expired seat still occupied.
+        for (const ws of sockets) this.vacate(ws, room);
+        this.afterDeparture(room, 'expired');
+      }
+    });
+  }
+
+  publishDirectory() {
+    const subscribers = [...this.sockets].filter(ws => ws.directory && !ws.revoked && !ws.roomId && !ws.watchRoomId);
+    if (!subscribers.length) return;
+    const rooms = this.list();
+    for (const ws of subscribers) this.send(ws, { type: 'room_list', rooms });
+  }
+
   players(room) {
     return Array.from({length:3}, (_,index) => {
       const entry = [...room.players].find(([,p]) => p.index === index);
       if (!entry) return { index, name: '空位', vacant: true, isBot: false, isHost: false, ready: false, connected: false, online: false, avatar: '', score: room.state?.cumulativeScore?.[index] || 0 };
       const [ws,p] = entry;
       return { index, name: p.name, vacant: false, isBot: false, isHost: room.host === ws, ready: room.readyPlayers.has(index),
-        connected: online(ws,p), online: online(ws,p), avatar: p.avatar || '😊', disconnectedAt: p.disconnectedAt || null, score: room.state?.cumulativeScore?.[index] || 0 };
+        connected: online(ws,p), online: online(ws,p), avatar: p.avatar || '😊', disconnectedAt: p.disconnectedAt ?? null, expiresAt: this.presence.deadline(room,p), score: room.state?.cumulativeScore?.[index] || 0 };
     }).filter(p => room.phase === 'playing' || !p.vacant);
   }
   view(room, index) {
@@ -110,7 +155,8 @@ class Tables {
   }
   roomMessage(room, extra = {}) {
     return { players: this.players(room), phase: room.phase, options: room.options, isPrivate: !!room.isPrivate,
-      paused: this.paused(room), dissolution: this.dissolution(room), ...extra };
+      paused: this.paused(room), dissolution: this.dissolution(room), serverTime: Date.now(),
+      reconnectGraceMs: this.presence.grace(room), ...extra };
   }
   spectatorView(room) {
     if (room.phase !== 'playing' || !room.state) return null;
@@ -137,9 +183,11 @@ class Tables {
   broadcast(room, type = 'room_update', extra = {}) {
     for (const [ws,p] of room.players) if (online(ws,p)) this.send(ws, this.roomMessage(room, {type, ...extra}));
     this.broadcastWatchers(room, type, extra);
+    this.publishDirectory();
   }
   broadcastState(room, type = 'game_state') {
     this.broadcastWatchers(room, type);
+    if (type === 'game_started' || finished(room)) this.publishDirectory();
     for (const [ws,p] of room.players) if (online(ws,p)) {
       const state = this.view(room,p.index);
       this.send(ws, this.roomMessage(room, { type, state, match: null, yourTurn: !this.paused(room) && !finished(room) && ['bidding','playing'].includes(state.phase) && state.currentPlayer === p.index }));
@@ -187,7 +235,7 @@ class Tables {
     this.send(ws,this.roomMessage(room,{type,roomId:room.id,game:'doudizhu',maxPlayers:3,minPlayers:3,playerIndex:p.index,
       state:room.phase === 'playing' ? this.view(room,p.index) : null,match:null,resumeToken:p.resumeToken,identityToken:ws.token,userId:ws.identity.id}));
   }
-  remove(ws,room) {
+  vacate(ws,room) {
     const info = room.players.get(ws);
     ws.roomId = null;
     if (!info) return;
@@ -197,26 +245,54 @@ class Tables {
       room.state.continueVoting.continueYesVotes = room.state.continueVoting.votes.filter(v=>v==='yes').length;
       room.state.continueVoting.continueNoVotes = room.state.continueVoting.votes.filter(v=>v==='no').length;
     }
-    this.electHost(room);
+  }
+  closeRoom(room, reason, message) {
+    this.disconnectedRooms.delete(room);
+    this.rooms.delete(room.id);
+    for (const ws of room.players.keys()) ws.roomId = null;
+    this.broadcast(room, 'room_dissolved', {
+      reason, scores: room.state?.cumulativeScore || [], message,
+    });
+  }
+  afterDeparture(room, reason) {
     if (room.players.size === 0) {
-      this.broadcastWatchers(room, 'room_dissolved', {message:'牌桌已关闭。'});
-      this.rooms.delete(room.id);
+      const message = reason === 'expired' ? '所有玩家都已离线，牌桌已自动关闭。' : '牌桌已关闭。';
+      return this.closeRoom(room, reason, message);
     }
-    else { this.broadcast(room); if (room.phase === 'playing') this.broadcastState(room); }
+    this.electHost(room);
+    if (room.phase !== 'playing') room.phase = room.readyPlayers.size ? 'ready' : 'lobby';
+    this.broadcast(room);
+    if (room.phase === 'playing') this.broadcastState(room);
+  }
+  remove(ws, room) {
+    this.vacate(ws, room);
+    this.afterDeparture(room, 'empty');
+  }
+  suspend(now = Date.now()) {
+    // HTTP shutdown may finish before every WebSocket close callback runs.
+    // Record a common cut-off without refreshing seats that were already away.
+    this.transaction(() => {
+      for (const room of this.rooms.values()) {
+        for (const p of room.players.values()) p.disconnectedAt ??= now;
+      }
+    });
   }
   disconnect(ws) {
     ws.watchRoomId = null;
     const room = this.rooms.get(ws.roomId), info = room?.players.get(ws);
-    if (!info || this.failed) return;
+    if (!info || info.disconnectedAt != null || this.failed) return;
     this.transaction(() => {
       info.disconnectedAt = Date.now(); room.votes.clear();
+      this.disconnectedRooms.add(room);
       this.electHost(room);
       this.broadcast(room,'player_left');
       if (room.phase === 'playing') this.broadcastState(room);
     });
   }
   list() {
-    return [...this.rooms.values()].filter(r=>!r.isPrivate).map(r=>({
+    return [...this.rooms.values()]
+      .filter(r => !r.isPrivate && [...r.players].some(([ws, p]) => online(ws, p)))
+      .map(r=>({
       roomId:r.id,game:'doudizhu',gameName:'doudizhu',seats:Array.from({length:3},(_,index)=>{
         const entry=[...r.players].find(([,p])=>p.index===index);
         return {index,name:entry?entry[1].name:'',vacant:!entry,online:entry?online(...entry):false};
@@ -233,6 +309,9 @@ class Tables {
     if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length > 80 || !requestId)) return this.error(ws,'INVALID_MESSAGE','请求编号不正确。');
     if (ws.revoked || (ws.identity && this.identities.get(ws.token) !== ws.identity)) return this.error(ws,'IDENTITY_INVALID','此登录已失效，请手动重新登录。',requestId);
     if (type === 'ping') return this.send(ws,{type:'pong',requestId});
+    if (['identify', 'create_room', 'join_room', 'watch_room', 'subscribe_rooms', 'dissolve_vote'].includes(type)) {
+      this.sweep();
+    }
     const fingerprint = JSON.stringify([type,data]);
     ws.requests ||= new Map();
     if (requestId && ws.requests.has(requestId)) {
@@ -255,6 +334,10 @@ class Tables {
     },persist);
   }
   handle(ws,type,data) {
+    if (type === 'subscribe_rooms') {
+      ws.directory = true;
+      return this.send(ws, { type: 'room_list', rooms: this.list() });
+    }
     // Watching uses an anonymous, read-only connection: no identity takeover,
     // seat allocation, ready vote or checkpoint write is needed.
     if (type === 'watch_room') {
@@ -274,6 +357,16 @@ class Tables {
       }
       return this.error(ws,'SPECTATOR_READ_ONLY','观战模式不能参与牌局操作。');
     }
+    if (type === 'join_room' && data.resumeOnly) {
+      // Check before rotating a token. An expired seat must not consume a
+      // still-valid identity or silently claim a fresh vacancy.
+      const identity = ws.identity || this.identities.get(data.identityToken);
+      if (!identity) return this.error(ws, 'IDENTITY_INVALID', '登录已失效，请重新登录。');
+      const saved = this.seat(identity);
+      if (!saved || saved.room.id !== data.roomId || (data.resumeToken && saved.info.resumeToken !== data.resumeToken)) {
+        return this.error(ws, 'SEAT_EXPIRED', '原座位已释放，请从大厅重新入座。');
+      }
+    }
     if (['identify','create_room','join_room'].includes(type)) { if (!this.identify(ws,data)) return; }
     else if (!ws.identity) return this.error(ws,'IDENTITY_REQUIRED','请先登录。');
     let room = this.rooms.get(ws.roomId);
@@ -283,7 +376,9 @@ class Tables {
     if (type === 'logout') {
       const identity = ws.identity;
       this.identities.delete(ws.token); this.identities.set(freshToken(),identity);
-      // Preserve the nickname and any occupied seat, but revoke this bearer token.
+      // Signing out is an explicit departure, unlike a lost connection.
+      const seat = this.seat(identity);
+      if (seat) this.remove(seat.ws, seat.room);
       ws.revoked = true;
       this.send(ws,{type:'logged_out'});
       // Flush the correlated result before beginning the closing handshake.
@@ -339,7 +434,12 @@ class Tables {
       this.broadcast(room);if(room.phase==='playing')this.broadcastState(room);
       return;
     }
-    if (type==='leave_room') { if(room)this.remove(ws,room);this.send(ws,{type:'left_room'});return; }
+    if (type==='leave_room') {
+      const seat = this.seat(ws.identity);
+      if (seat) this.remove(seat.ws, seat.room);
+      this.send(ws, {type:'left_room'});
+      return;
+    }
     if (!room) return fail('NOT_IN_ROOM','请先入座。');
     const info=room.players.get(ws);
     if (type==='get_state') return this.joinMessage(ws,room,'room_joined');
@@ -401,9 +501,7 @@ class Tables {
       if(data.agree===true)room.votes.add(info.index);else room.votes.delete(info.index);
       const voters=[...room.players].filter(([w,p])=>online(w,p)).map(([,p])=>p.index);
       if(voters.every(index=>room.votes.has(index))){
-        this.broadcast(room,'room_dissolved',{reason:'offline_vote',scores:room.state?.cumulativeScore || [],message:'两位在线玩家同意解散，未完成局不计分。'});
-        for(const client of room.players.keys())client.roomId=null;
-        this.rooms.delete(room.id);
+        this.closeRoom(room, 'offline_vote', '两位在线玩家同意解散，未完成局不计分。');
       }else this.broadcast(room);
       return;
     }

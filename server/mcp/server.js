@@ -15,6 +15,13 @@ const ROOT = path.resolve(__dirname, '..');
 const URL_BASE = process.env.GAMENEST_URL || 'ws://localhost:3000';
 const log = (...a) => console.error('[gamenest-mcp]', ...a);
 
+// Only referee-managed HTTP processes share their parent's lifetime. A lost
+// launcher must not leave three live WebSockets occupying a table forever.
+if (process.argv.includes('--referee')) {
+  if (!process.connected) process.exit(1);
+  process.once('disconnect', () => process.exit(0));
+}
+
 // ---------- game metadata ----------
 function loadCatalog() {
   try {
@@ -54,7 +61,17 @@ const listeners = new Set();
 const acknowledgements = new Map();
 let requestNumber = 0, connecting = null;
 const notify = () => { for (const f of Array.from(listeners)) f(); };
-const resetRoom = () => { S.match = null; S.roomId = null; S.resumeToken = null; S.state = null; S.phase = null; S.mySeat = null; S.game = null; S.players = []; S.paused = false; };
+function resetRoom(reason = null) {
+  Object.assign(S, {
+    match: null, roomId: null, resumeToken: null, state: null, phase: null,
+    mySeat: null, game: null, players: [], paused: false, options: {},
+    dissolution: null, roomEndReason: reason,
+  });
+}
+const resumeData = () => ({
+  roomId: S.roomId, identityToken: S.identityToken, resumeToken: S.resumeToken,
+  resumeOnly: true, lang: 'zh',
+});
 
 function connect() {
   if (S.ws && S.ws.readyState === WebSocket.OPEN) return Promise.resolve();
@@ -74,15 +91,18 @@ function connect() {
   return connecting;
 }
 
-// Reconnect with the resume token (same mechanism as public/js/room-client.js).
+// Recover only the old seat. Never pick a new seat as a side effect of a retry.
 async function autoResume() {
   if (S.reconnecting || S.revoked) return;
   S.reconnecting = true;
+  const previousSeat = S.resumeToken;
   for (let i = 0; i < 10 && !S.leaving && !S.revoked && S.roomId; i++) {
     await new Promise((r) => setTimeout(r, 1000 * Math.min(i + 1, 5)));
     try {
       await connect();
-      const result = await sendAndWait('join_room', {roomId:S.roomId,identityToken:S.identityToken,lang:'zh'}, null, 4000);
+      if (S.leaving || S.revoked || !S.roomId || S.resumeToken !== previousSeat || S.ws._identified) break;
+      const result = await sendAndWait('join_room', resumeData(), null, 4000);
+      if (!S.roomId || S.revoked) break;
       if (!result.ok) throw new Error(result.error);
       log('resumed room', S.roomId);
       break;
@@ -95,7 +115,7 @@ function applyRoomInfo(m) {
   if (m.identityToken) { S.identityToken = m.identityToken; S.revoked = false; if(S.ws)S.ws._identified=true; }
   if (typeof m.paused === 'boolean') S.paused = m.paused;
   if (m.dissolution !== undefined) S.dissolution = m.dissolution;
-  if (m.roomId) S.roomId = m.roomId;
+  if (m.roomId) { S.roomId = m.roomId; S.roomEndReason = null; }
   if (m.game) S.game = m.game;
   if (typeof m.playerIndex === 'number') S.mySeat = m.playerIndex;
   if (m.resumeToken) S.resumeToken = m.resumeToken;
@@ -119,12 +139,14 @@ function onMessage(m) {
   if (m.type === 'action_result') { acknowledgements.set(m.requestId,m); notify(); return; }
   if (m.type === 'room_update') S.seq++;
   switch (m.type) {
-    case 'identified': S.identityToken = m.identityToken; S.name = m.name; S.revoked = false; applyRoomInfo(m); break;
+    case 'identified':
+      if (S.roomId && !m.roomId) resetRoom('expired');
+      S.identityToken = m.identityToken; S.name = m.name; S.revoked = false; applyRoomInfo(m); break;
     case 'session_replaced':
       S.revoked = true; S.identityToken = undefined; S.name = null; S.leaving = true; resetRoom();
       S.lastError = {seq:S.seq, message:'Logged in elsewhere. Explicitly identify to log in again.', code:'SESSION_REPLACED', at:Date.now()};
       break;
-    case 'room_dissolved': resetRoom(); break;
+    case 'room_dissolved': resetRoom(m.reason || 'closed'); break;
     case 'room_created': S.match = null; applyRoomInfo(m); break; // fresh room: drop the previous room's match
     case 'game_started': applyRoomInfo(m); S.phase = 'playing'; break;
     case 'game_state': applyRoomInfo(m); if (m.state) S.phase = 'playing'; break;
@@ -133,6 +155,7 @@ function onMessage(m) {
     case 'left_room': case 'kicked': resetRoom(); break;
     case 'error':
       if (m.requestId) acknowledgements.set(m.requestId,{ok:false,message:m.message,code:m.code});
+      if (m.code === 'SEAT_EXPIRED') resetRoom('expired');
       if (m.code === 'IDENTITY_INVALID') { S.revoked = true; S.identityToken = undefined; S.name = null; S.leaving = true; resetRoom(); }
       S.lastError = { seq: S.seq, message: m.message, code: m.code || null, at: Date.now() }; break;
     default: applyRoomInfo(m);
@@ -150,7 +173,7 @@ async function connectAndSend(type, data) {
 async function sendAndWait(type, data, pred, ms) {
   await connect();
   if (!['identify','create_room','join_room'].includes(type) && !S.ws._identified && S.identityToken) {
-    const restored = await sendAndWait(S.roomId ? 'join_room' : 'identify', {roomId:S.roomId,identityToken:S.identityToken}, null, 4000);
+    const restored = await sendAndWait(S.roomId ? 'join_room' : 'identify', S.roomId ? resumeData() : {identityToken:S.identityToken}, null, 4000);
     if (!restored.ok) return restored;
   }
   S.lastError = null;
@@ -193,7 +216,7 @@ function snapshot(includeState) {
   const a = actorInfo();
   const out = {
     connected: !!(S.ws && S.ws.readyState === WebSocket.OPEN),
-    roomId: S.roomId, game: S.game, mySeat: S.mySeat, phase: S.phase,
+    roomId: S.roomId, roomEndReason: S.roomEndReason || null, game: S.game, mySeat: S.mySeat, phase: S.phase,
     isHost: !!S.players.find((p) => p.index === S.mySeat && p.isHost),
     players: S.players, dissolution: S.dissolution, options: S.options, match: S.match,
     seq: S.seq, currentActor: a.currentActor, pendingActors: a.pendingActors,
@@ -226,7 +249,7 @@ tool('identify', 'Create or resume a normal player identity. Same nickname rules
   S.leaving = false;
   const r = await sendAndWait('identify', {name,identityToken:S.identityToken}, () => !!S.identityToken && !!S.name, 3000);
   if (!r.ok || r.unconfirmed) throw new Error(r.error || 'identity not confirmed');
-  return {name:S.name, identified:true};
+  return {name:S.name, identified:true, roomId:S.roomId};
 });
 tool('list_rooms', 'List public rooms including full and playing rooms. 列出所有公共房间。', {}, async () => {
   const url = new URL('/api/rooms', URL_BASE.replace(/^ws/, 'http'));
@@ -289,6 +312,7 @@ tool('wait_for_turn', 'Wait for my turn, game/round end, pause, disconnection or
   const snap = snapshot(true);
   snap.reason = snap.gameOver ? 'game_over' : snap.isMyTurn ? 'my_turn' : roundEnd() ? 'round_end' : 'timeout';
   if (S.revoked) snap.reason = 'session_replaced';
+  else if (snap.roomEndReason) snap.reason = 'room_closed';
   else if (!snap.connected) snap.reason = 'disconnected';
   else if (snap.paused) snap.reason = 'paused';
   if (snap.reason === 'round_end') snap.hint = 'Round finished: call next_round to start the next one.';

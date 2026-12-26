@@ -22,6 +22,11 @@ app.use((req,res,next)=>{res.set('X-Content-Type-Options','nosniff');next();});
 app.get('/api/health', (req,res)=>res.status(tables.failed || stopping ? 503 : 200).set('Cache-Control','no-store').json({ok:!tables.failed && !stopping,release}));
 app.get('/api/users', (req,res)=>res.status(404).set('Cache-Control','no-store').json({error:'not_found'}));
 app.use('/api/debug',(req,res)=>res.status(404).json({error:'not_found'}));
+app.use(['/api/rooms', '/api/room-exists'], (req, res, next) => {
+  tables.sweep();
+  if (tables.failed || stopping) return res.sendStatus(503);
+  next();
+});
 app.get('/api/rooms',(req,res)=>res.set('Cache-Control','no-store').json({rooms:tables.list()}));
 app.get('/api/room-exists/:roomId',(req,res)=>res.set('Cache-Control','no-store').json({exists:tables.rooms.has(req.params.roomId.toUpperCase())}));
 function shareUrl(req) {
@@ -57,15 +62,12 @@ const heartbeat=setInterval(()=>{
   for(const ws of wss.clients){if(!ws.alive){ws.terminate();continue;}ws.alive=false;try{ws.ping();}catch(_){}}
 },15000);
 heartbeat.unref();
-const presence=setInterval(()=>{
-  for(const room of tables.rooms.values()){
-    const eligible=tables.dissolution(room).eligible;
-    if(eligible!==room.lastEligible){room.lastEligible=eligible;tables.broadcast(room);}
-  }
-},5000);
+const presence = setInterval(() => tables.sweep(), 500);
 presence.unref();
 function shutdown(code=0){
   if(stopping)return;stopping=true;clearInterval(heartbeat);clearInterval(presence);
+  if (!tables.failed) tables.suspend();
+  if (tables.failed) code = 1;
   server.close(()=>process.exit(code));
   for(const ws of wss.clients)try{ws.close(1012,'service restarting');}catch(_){}
   setTimeout(()=>{for(const ws of wss.clients)ws.terminate();process.exit(code);},1500).unref();

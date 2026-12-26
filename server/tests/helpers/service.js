@@ -10,7 +10,7 @@ async function service(options={}){
  if(options.snapshot)fs.writeFileSync(file,JSON.stringify(options.snapshot),{mode:0o600});
  let child,origin,log='';const clients=[];
  async function start(){
-  child=spawn(process.execPath,['server.js'],{cwd:path.resolve(__dirname,'../..'),env:{...process.env,HOST:'127.0.0.1',PORT:'0',GAMENEST_STATE_FILE:file,NODE_ENV:'test',TEST_OFFLINE_VOTE_MS:'80'},stdio:['ignore','pipe','pipe']});
+  child=spawn(process.execPath,['server.js'],{cwd:path.resolve(__dirname,'../..'),env:{...process.env,...options.env,HOST:'127.0.0.1',PORT:'0',GAMENEST_STATE_FILE:file,NODE_ENV:'test',TEST_OFFLINE_VOTE_MS:'80'},stdio:['ignore','pipe','pipe']});
   let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>log+=b);
   for(let i=0;i<750;i++){const m=output.match(/listening on port (\d+)/);if(m){origin='http://127.0.0.1:'+m[1];return;}if(child.exitCode!==null)throw Error(log);await sleep(20);}throw Error('startup timeout '+log);
  }
