@@ -26,6 +26,10 @@
         </form>
       </section>
       <p id="persistentStatus" class="notice" role="status" hidden></p>
+      <section id="watchSummary" class="panel" aria-labelledby="summaryTitle" hidden>
+        <div><h2 id="summaryTitle"></h2><p id="summaryScores"></p></div>
+        <button class="btn secondary" id="summaryRecords" aria-haspopup="dialog">查看记录</button>
+      </section>
       <section class="directory" aria-labelledby="publicTitle">
         <div class="section-title">
           <h2 id="publicTitle">公开牌桌 <span id="roomCount"></span></h2>
@@ -38,7 +42,7 @@
 
     <section id="watchRoom" hidden>
       <header class="table-header">
-        <a id="watchBack" class="btn plain" href="/watch.html" aria-label="退出观战"><i data-icon="arrow-left"></i><span>退出观战</span></a>
+        <button id="watchBack" class="btn plain" aria-label="退出观战"><i data-icon="arrow-left"></i><span>退出观战</span></button>
         <strong id="watchTitle"></strong>
         <span id="watchStatus" class="muted" role="status">连接中</span>
         <nav aria-label="观战工具">
@@ -48,10 +52,26 @@
           <button class="nav-item" data-rules aria-label="玩法规则"><i data-icon="book-open"></i><span>玩法规则</span></button>
         </nav>
       </header>
-      <section class="waiting" id="watchWaiting">
-        <div class="section-title"><h1>等待开局</h1></div>
+      <section class="waiting" id="watchWaiting" aria-labelledby="watchWaitTitle">
+        <div class="section-title">
+          <h1 id="watchWaitTitle">等待入座</h1>
+          <span id="watchCount" class="muted"></span>
+        </div>
+        <section class="watch-share panel" aria-label="牌桌信息">
+          <div class="watch-info">
+            <div><span>房间号</span> <strong id="watchNumber" class="code"></strong></div>
+            <p id="watchOptions" class="note"></p>
+          </div>
+          <div class="row">
+            <button class="btn neutral" id="copyWatchLink" hidden><i data-icon="link"></i>复制观战链接</button>
+            <button class="btn neutral" id="watchInvite" aria-haspopup="dialog"><i data-icon="share-2"></i>邀请入座</button>
+            <button class="btn primary" id="watchCopy"><i data-icon="link"></i>复制接入信息</button>
+          </div>
+          <div id="watchCopyStatus" role="status" class="note"></div>
+        </section>
         <div id="watchPlayers" class="waiting-slots"></div>
-        <p id="watchWaitText" class="policy"></p>
+        <p id="watchWaitText" role="status"></p>
+        <p id="watchPolicy" class="policy"></p>
       </section>
       <section id="watchStage" class="game-stage" aria-label="观战牌桌" hidden>
         <div id="boardArea"></div>

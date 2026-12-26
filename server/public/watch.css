@@ -62,3 +62,49 @@
   .watch-entry form { flex-wrap: wrap }
   .watch-entry form .btn { width: 100% }
 }
+
+#watchSummary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 22px }
+#watchSummary > div { min-width: 0 }
+#watchSummary h2 { font-size: 1.0625rem }
+#summaryScores { margin-top: 8px; overflow-wrap: anywhere; color: var(--muted) }
+.watch:not(.playing) #watchTitle {
+  font-size: .875rem; font-weight: 550; color: var(--accent); background: var(--accent-soft);
+  padding: 4px 10px; border-radius: 20px; margin-left: 6px;
+}
+/* A waiting observer shares the destination, never a player's session. */
+.watch-share {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 14px; padding: 19px 22px; margin-bottom: 18px;
+}
+.watch-info div { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; line-height: 1.25 }
+.watch-info span { font-weight: 550; font-size: .9375rem }
+.watch-info .code { font-size: 1.875rem; color: var(--accent); user-select: all }
+.watch-info p { margin-top: 5px }
+.watch-share .row { flex-wrap: wrap; gap: 10px }
+.watch-share .btn { min-height: 46px }
+#watchCount { font-size: 1rem; font-weight: 550; white-space: nowrap }
+#watchWaitText { text-align: center; margin-top: 24px; font-size: 1rem; font-weight: 550; line-height: 1.55 }
+#watchPolicy { margin-block: 7px 12px }
+#watchCopyStatus { flex-basis: 100%; text-align: center; min-width: 0 }
+#watchCopyStatus:empty { display: none }
+#watchCopyStatus :is(input, textarea) { margin-top: 8px; display: block; line-height: 1.5 }
+#watchRoom:has(#watchWaiting:not([hidden])) #watchBack span { display: inline }
+@container app (width < 42rem) {
+  .watch-share { gap: 13px; padding: 16px; margin-bottom: 14px }
+  .watch-info, .watch-share .row { width: 100% }
+  .watch-share .btn { flex: 1; padding-inline: 10px; gap: 6px }
+  .watch-info div { gap: 9px }
+  #watchWaitText { margin-top: 18px }
+  #watchPolicy { font-size: .875rem }
+  #watchWaitTitle { font-size: 1.5rem }
+}
+@container app (width < 23rem) {
+  .watch-share .row { gap: 8px }
+  .watch-share .btn .icon { display: none }
+}
+@container app (width < 19rem) {
+  .watch-share .row { flex-direction: column; align-items: stretch }
+  .watch-share .btn { font-size: .9375rem; white-space: normal }
+  #watchRoom:has(#watchWaiting:not([hidden])) #watchTitle { display: none }
+  #watchWaitTitle { font-size: 1.25rem }
+}

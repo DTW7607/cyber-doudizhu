@@ -180,6 +180,12 @@
     if (m.type === 'left_room') return hall('');
     if (m.type === 'room_dissolved') return hall(m.message || '牌桌已关闭。');
     if (m.type === 'restart_requested') return ui.toast(m.by + ' 想再来一局');
+    if (m.type === 'room_created' && m.spectator) {
+      // A watcher never gets a player profile, resume token or player index.
+      ui.close();
+      ui.saveOpening(m.roomId, m.openingToken);
+      return ui.visitWatch(m.roomId);
+    }
     remember(m);
     if (m.type === 'identified') return;
     if (['room_created','room_joined'].includes(m.type)) {
@@ -226,6 +232,7 @@
       window.gamePlayers = room.players;
       window._ddzState = room.state;
       board.render(room.state, $('boardArea'), room.playerIndex, room);
+      ui.refreshRecords(room.players, room.state);
       const myTurn = !room.paused && room.state.currentPlayer === room.playerIndex &&
         ['bidding','playing'].includes(room.state.phase);
       if (myTurn && !wasMyTurn) playCue();
@@ -233,19 +240,20 @@
     } else {
       if (mounted) clearBoard();
       const p = me();
-      ui.waiting($('waitingSlots'), room.players, p.index);
+      ui.waiting($('waitingSlots'), room.players, p.index, room.autoStart);
       $('gameOptions').textContent = [room.isPrivate ? '隐藏' : '公开', ui.bids[room.options.bidMode] || '叫分制', room.options.totalRounds + ' 局'].join(' · ');
       $('editRoom').hidden = !p.isHost;
-      $('readyBtn').hidden = p.isHost;
+      $('readyBtn').hidden = p.isHost && !room.autoStart;
       $('readyBtn').textContent = p.ready ? '取消准备' : '准备';
       $('readyBtn').className = p.ready ? 'btn neutral' : 'btn primary';
       const vacant = 3 - room.players.length;
-      $('inviteBtn').hidden = !p.isHost || !vacant;
-      $('startGameBtn').hidden = !p.isHost || !!vacant;
+      $('inviteBtn').hidden = room.autoStart || !p.isHost || !vacant;
+      $('startGameBtn').hidden = !!room.autoStart || !p.isHost || !!vacant;
       const absent = room.players.filter(p => !p.online).length;
-      const unready = room.players.filter(p => !p.ready && !p.isHost).length;
+      const unready = room.players.filter(p => !p.ready && (room.autoStart || !p.isHost)).length;
       $('seatCount').textContent = `${room.players.length} / 3 人`;
       $('waitingStatus').textContent = absent ? `等待 ${absent} 位玩家重连，超时后将释放座位。`
+        : room.autoStart ? (p.ready ? '你已准备，三人准备后自动开局。' : '请确认准备，三人准备后自动开局。')
         : vacant ? `还差 ${vacant} 位玩家入座。`
         : !p.isHost && !p.ready ? '三人已到齐，请确认准备。'
         : unready ? `等待 ${unready} 位玩家准备。`
@@ -311,10 +319,19 @@
     joinError('');
     $('joinBtn').focus({preventScroll:true});
   }
+  function updateRole() {
+    const seated = $('takeSeat').checked;
+    $('createBtn').textContent = seated ? '开桌并入座' : '开桌并观战';
+    $('roleNote').textContent = seated ? '你将作为房主入座，另两位玩家准备后由你开局。'
+      : '创建一张空桌，三位玩家入座并准备后自动开局。';
+  }
   function tableOptions(edit = false) {
     $('createForm').dataset.edit = String(edit);
     $('createTitle').textContent = edit ? '牌桌设置' : '创建牌桌';
-    $('createBtn').textContent = edit ? '保存设置' : '创建牌桌';
+    $('createRole').hidden = edit;
+    $('watchOnly').checked = true;
+    if (edit) $('createBtn').textContent = '保存设置';
+    else updateRole();
     $('roundCount').value = edit ? room.options.totalRounds : 3;
     $('bidMode').value = edit ? room.options.bidMode : 'score';
     $('privateTable').checked = edit && room.isPrivate;
@@ -324,7 +341,11 @@
   function saveRoom() {
     const options = { totalRounds: Number($('roundCount').value), bidMode: $('bidMode').value, isPrivate: $('privateTable').checked };
     if (!validOptions(options)) return ui.showError('请选择有效的叫牌方式和 1–30 局。');
-    if ($('createForm').dataset.edit !== 'true') return openTable('create_room', { game: 'doudizhu', takeSeat: true, options });
+    if ($('createForm').dataset.edit !== 'true') {
+      const data = { game:'doudizhu', takeSeat:$('takeSeat').checked, options };
+      if (!data.takeSeat) return run(() => request('create_room', data));
+      return openTable('create_room', data);
+    }
     run(async () => {
       for (const [key, value] of Object.entries(options)) {
         const previous = key === 'isPrivate' ? room.isPrivate : room.options[key];
@@ -334,33 +355,7 @@
     });
   }
 
-  function invite() {
-    const id = room.roomId, url = location.origin + '/?room=' + encodeURIComponent(id);
-    const local = /^(?:localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(location.hostname);
-    const title = room.players.filter(p => !p.vacant).length < 3 ? '邀请入座' : '分享牌桌';
-    ui.sheet(title, `<div class="invite">
-      ${local ? '' : `<img src="/qr?room=${encodeURIComponent(id)}" width="200" alt="扫码查看本桌">`}
-      <p class="code">${escape(id)}</p>
-      <p class="note">${local ? '当前链接仅限本机。跨设备分享请用局域网或公网地址打开大厅。' : '扫码或输入房间号，选择入座或观战。'}</p>
-      <p class="note" id="copyState" role="status"></p>
-      <div class="row"><button class="btn ${local ? 'primary' : 'neutral'}" id="copyCode">复制房间号</button>
-      <button class="btn ${local ? 'neutral' : 'primary'}" id="shareLinkBtn">${icon('link')}${local ? '复制本机链接' : navigator.share ? '分享链接' : '复制链接'}</button></div>
-      <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
-    </div>`);
-    const qr = $('dialogBody').querySelector('img');
-    if (qr) qr.onerror = () => {
-      qr.hidden = true;
-      if (qr.isConnected) $('copyState').textContent = '二维码加载失败，请复制链接或房间号。';
-    };
-    $('copyCode').onclick = () => ui.copy(id, $('copyState'));
-    $('shareLinkBtn').onclick = async () => {
-      if (!local && navigator.share) {
-        try { await navigator.share({ title: '一起斗地主', url }); return; }
-        catch (e) { if (e.name === 'AbortError') return; }
-      }
-      await ui.copy(url, $('copyState'));
-    };
-  }
+  function invite() { ui.invite(room); }
   function leave() {
     if (!inPlay() || room.state.phase === 'over') return doLeaveRoom();
     const alone = room.players.every(p => p.index === room.playerIndex || p.vacant);
@@ -423,13 +418,14 @@
   $('identityForm').onsubmit = e => { e.preventDefault(); login($('identityName').value); };
   $('logoutBtn').onclick = () => run(() => request('logout'));
   $('openCreate').onclick = () => tableOptions();
+  $('createRole').onchange = updateRole;
   $('editRoom').onclick = () => tableOptions(true);
   $('createForm').onsubmit = e => { e.preventDefault(); saveRoom(); };
   $('joinCode').oninput = () => joinError('');
   $('joinForm').onsubmit = e => { e.preventDefault(); join(codeFromField()); };
   $('watchCodeBtn').onclick = () => {
     const code = codeFromField();
-    if (code) location.href = '/watch.html?room=' + encodeURIComponent(code);
+    if (code) ui.visitWatch(code);
   };
   $('roomsList').onclick = event => {
     const button = event.target.closest('[data-join]');

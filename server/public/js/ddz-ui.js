@@ -132,7 +132,7 @@
     }).join('');
     if (focused) $(focused)?.focus({ preventScroll: true });
   }
-  function waiting(target, players, me = -1) {
+  function waiting(target, players, me = -1, autoStart = false) {
     target.innerHTML = [0,1,2].map(index => {
       const p = players.find(p => p.index === index && !p.vacant);
       const own = me === index;
@@ -142,7 +142,7 @@
       let detail;
       if (!p) detail = '';
       else if (!p.online) detail = `<span class="wait-state offline">${away(p)}</span>`;
-      else if (p.ready || p.isHost) detail = `<span class="wait-state ok">${p.isHost && !p.ready ? '在线' : '已准备'}</span>`;
+      else if (p.ready || (p.isHost && !autoStart)) detail = `<span class="wait-state ok">${p.isHost && !p.ready ? '在线' : '已准备'}</span>`;
       else detail = '<span class="wait-state">未准备</span>';
       return `<div class="panel gn-wait-seat ${style}">
         <span class="avatar">${icon(avatar)}</span>
@@ -167,10 +167,24 @@
       <h3>计分与续局</h3>
       <p>底分 1。叫分确定初始倍数，炸弹、王炸、春天和反春天各翻倍，最高 128 倍。地主得失是每名农民的两倍。最后一局三人都同意，可追加 3 局。积分跟随本桌座位。</p>
       <h3>离线与离桌</h3>
+      <p>开桌默认仅观战，三位玩家各自入座并准备后自动开局。选择「入座参与」开桌时，另两位准备后由房主开局。</p>
       <p>临时断线会留座，超时自动释放，三人未到齐时对局暂停。主动离桌立即让出座位，其他人可接手余牌和本桌积分。最后一个座位释放后，牌桌自动关闭。</p>
     </div>`);
   }
 
+  function refreshRecords(players, state) {
+    const panel = $('infoDialog');
+    if (!panel?.open || !panel.querySelector('.records')) return;
+    const log = panel.querySelector('.log');
+    // Keep the top live. If someone scrolled down to earlier plays, preserve
+    // their place when a new entry is inserted at the front of the log.
+    const offset = log?.scrollTop > 0 ? log.scrollHeight - log.scrollTop : null;
+    const scroll = panel.scrollTop;
+    records(players, state);
+    const next = panel.querySelector('.log');
+    if (offset !== null && next) next.scrollTop = Math.max(0, next.scrollHeight - offset);
+    panel.scrollTop = scroll;
+  }
   function records(players, state) {
     const name = i => escape(players.find(p => p.index === i)?.name || '空位');
     const scores = (state?.cumulativeScore || [0, 0, 0]).map((score,i) =>
@@ -186,12 +200,69 @@
     </div>`);
   }
 
+  const isLocal = () => /^(?:localhost\.?|127\..*|0\.0\.0\.0|\[::1\])$/i.test(location.hostname);
+  function invite(room, watching = false) {
+    const id = room.roomId, url = location.origin + '/?room=' + encodeURIComponent(id);
+    const local = isLocal();
+    const title = room.players.filter(p => !p.vacant).length < 3 ? '邀请入座' : '分享牌桌';
+    sheet(title, `<div class="invite">
+      ${local ? '' : `<img src="/qr?room=${encodeURIComponent(id)}" width="200" alt="扫码查看本桌">`}
+      <p class="code">${escape(id)}</p>
+      <p class="note">${local ? '当前链接仅限本机。跨设备分享请用局域网或公网地址打开大厅。' : '扫码或输入房间号，选择入座或观战。'}</p>
+      <p class="note" id="copyState" role="status"></p>
+      <div class="row"><button class="btn ${local ? 'primary' : 'neutral'}" id="copyCode">复制房间号</button>
+      <button class="btn ${local ? 'neutral' : 'primary'}" id="shareLinkBtn">${icon('link')}${local ? '复制本机链接' : navigator.share ? '分享链接' : '复制链接'}</button></div>
+      ${watching ? '' : `<a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>`}
+    </div>`);
+    const qr = $('dialogBody').querySelector('img');
+    if (qr) qr.onerror = () => {
+      qr.hidden = true;
+      if (qr.isConnected) $('copyState').textContent = '二维码加载失败，请复制链接或房间号。';
+    };
+    $('copyCode').onclick = () => copy(id, $('copyState'));
+    $('shareLinkBtn').onclick = async () => {
+      if (!local && navigator.share) {
+        try { await navigator.share({ title: '一起斗地主', url }); return; }
+        catch (e) { if (e.name === 'AbortError') return; }
+      }
+      await copy(url, $('copyState'));
+    };
+  }
+
+  // The initial empty-table claim is scoped to this tab. Never put it in a
+  // share URL, player storage, or the public invitation text.
+  const openingKey = 'ddz_empty_opening';
+  function saveOpening(roomId, token) {
+    try { sessionStorage.setItem(openingKey, JSON.stringify({roomId,token})); }
+    catch { history.replaceState({opening:{roomId,token}}, ''); }
+  }
+  function openingFor(roomId) {
+    let saved = history.state?.opening;
+    try { saved ||= JSON.parse(sessionStorage.getItem(openingKey)); } catch {}
+    return saved?.roomId === roomId ? saved.token : undefined;
+  }
+  function clearOpening(roomId) {
+    if (!openingFor(roomId)) return;
+    if (history.state?.opening) history.replaceState(null, '');
+    try { sessionStorage.removeItem(openingKey); } catch {}
+  }
+  function visitWatch(roomId) {
+    const url = '/watch.html?room=' + encodeURIComponent(roomId);
+    if (history.state?.opening?.roomId === roomId) {
+      history.replaceState(history.state, '', url);
+      location.reload();
+    } else location.assign(url);
+  }
+
   async function copy(value, status) {
     try {
       await navigator.clipboard.writeText(value);
       status.textContent = '已复制';
+      return true;
     } catch {
-      const field = document.createElement('input');
+      const multiline = value.includes('\n');
+      const field = document.createElement(multiline ? 'textarea' : 'input');
+      if (multiline) field.rows = 6;
       field.readOnly = true;
       field.value = value;
       field.setAttribute('aria-label', '长按或按快捷键复制');
@@ -199,6 +270,7 @@
       status.append(field);
       field.focus();
       field.select();
+      return false;
     }
   }
 
@@ -216,5 +288,6 @@
   for (const btn of document.querySelectorAll('[data-rules]')) btn.onclick = rules;
   function dispose() { clearTimeout(toastTimer); clearTimeout(clockTimer); }
   window.DDZUI = { $, escape, icon, signed, bids, types, actionText, roomCode,
-    toast, notice, showError, network, close, open, sheet, copy, directory, syncClock, away, records, waiting, dispose };
+    invite, isLocal, saveOpening, openingFor, clearOpening, visitWatch,
+    toast, notice, showError, network, close, open, sheet, copy, directory, syncClock, away, records, refreshRecords, waiting, dispose };
 })();

@@ -31,13 +31,14 @@ async function harness(t, env = {}) {
     await server.close();
     assert.deepEqual(errors, [], 'no page exceptions');
   });
-  async function page(url = '/') {
+  async function page(url = '/', session = {}) {
     const vc = new VirtualConsole();
     vc.on('jsdomError', e => errors.push(e.message));
     const entry = new URL(url, server.origin);
     const dom = new JSDOM(asset(entry.pathname === '/' ? 'index.html' : entry.pathname),
       { url:entry, pretendToBeVisual:true, runScripts:'outside-only', virtualConsole:vc });
     const w = dom.window, sockets = [];
+    for (const [key, value] of Object.entries(session)) w.sessionStorage.setItem(key, value);
     const $ = id => w.document.getElementById(id);
     const find = selector => w.document.querySelector(selector);
     const submit = id => $(id).dispatchEvent(new w.Event('submit', {cancelable:true}));
@@ -57,4 +58,32 @@ async function harness(t, env = {}) {
   }
   return {server, page};
 }
-module.exports = { harness, until, asset };
+// Exercise a full hand only via the seats' visible buttons.
+async function playSpringRound(pages, afterBid) {
+  const choice = (p, key) => p.find('[data-action="' + key + '"]');
+  const host = pages[0];
+  const landlord = host.w._ddzState.currentPlayer;
+  async function act(p, key) {
+    const revision = p.w._ddzState.revision;
+    const action = choice(p, key);
+    assert.ok(action && !action.disabled, key);
+    action.click();
+    await until(() => pages.every(q => !q.w._gnMoveBusy && q.w._ddzState.revision > revision), key + ' broadcast');
+  }
+  await act(pages[landlord], 'bid3');
+  if (afterBid) await afterBid();
+  for (let n = 0; n < 58; n++) {
+    const turn = host.w._ddzState.currentPlayer;
+    const p = pages[turn];
+    if (turn === landlord) {
+      assert.equal(choice(p,'play').disabled, true);
+      p.find('#ddzHand .ddz-card').click();
+      assert.equal(p.find('#ddzHand .ddz-card').getAttribute('aria-pressed'), 'true');
+      await act(p, 'play');
+    } else {
+      await act(p, 'pass');
+    }
+  }
+  return act;
+}
+module.exports = { harness, until, asset, playSpringRound };

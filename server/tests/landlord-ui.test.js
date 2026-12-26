@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { harness, until, asset } = require('./helpers/page');
+const { harness, until, asset, playSpringRound } = require('./helpers/page');
 
 async function login(p, name) {
   assert.equal(p.find('.gn-user-card'), null, 'fresh browser has no other users');
@@ -13,6 +13,7 @@ async function login(p, name) {
 }
 async function create(p, rounds = 1) {
   p.$('openCreate').click();
+  p.$('takeSeat').click();
   p.$('roundCount').value = String(rounds);
   p.submit('createForm');
   await until(() => !p.w._gnMoveBusy && !p.$('roomPanel').hidden, 'create table');
@@ -123,28 +124,7 @@ test('three independent web seats must bid, play and pass explicitly through set
   await until(() => pages.every(p => p.w._ddzState && !p.w._gnMoveBusy));
   assert.equal(server.snapshot().rooms.length, 1);
   assert.equal(server.snapshot().identities.length, 3);
-  const choice = (p, key) => p.find('[data-action="' + key + '"]');
-  const landlord = host.w._ddzState.currentPlayer;
-  async function act(p, key) {
-    const revision = p.w._ddzState.revision;
-    const action = choice(p, key);
-    assert.ok(action && !action.disabled, key);
-    action.click();
-    await until(() => pages.every(q => !q.w._gnMoveBusy && q.w._ddzState.revision > revision), key + ' broadcast');
-  }
-  await act(pages[landlord], 'bid3');
-  for (let n = 0; n < 58; n++) {
-    const turn = host.w._ddzState.currentPlayer;
-    const p = pages[turn];
-    if (turn === landlord) {
-      assert.equal(choice(p,'play').disabled, true);
-      p.find('#ddzHand .ddz-card').click();
-      assert.equal(p.find('#ddzHand .ddz-card').getAttribute('aria-pressed'), 'true');
-      await act(p, 'play');
-    } else {
-      await act(p, 'pass');
-    }
-  }
+  const act = await playSpringRound(pages);
   for (const p of pages) {
     assert.equal(p.w._ddzState.phase, 'over');
     assert.equal(p.w.document.querySelectorAll('.ddz-deltas strong').length, 3);

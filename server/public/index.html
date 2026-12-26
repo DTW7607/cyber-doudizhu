@@ -96,6 +96,14 @@
   <dialog id="createPanel" aria-labelledby="createTitle" hidden>
     <div class="sheet-head"><h2 id="createTitle">创建牌桌</h2><button class="icon-btn" data-close aria-label="关闭"><i data-icon="x"></i></button></div>
     <form id="createForm">
+      <fieldset id="createRole" aria-describedby="roleNote">
+        <legend class="sr-only">开桌后</legend>
+        <div class="role-picker">
+          <label><input type="radio" name="role" id="watchOnly" value="watch" checked><span><i data-icon="eye"></i>仅观战</span></label>
+          <label><input type="radio" name="role" id="takeSeat" value="play"><span><i data-icon="armchair"></i>入座参与</span></label>
+        </div>
+        <p class="note" id="roleNote" aria-live="polite">创建一张空桌，三位玩家入座并准备后自动开局。</p>
+      </fieldset>
       <label for="roundCount">对局数（1–30 局）</label>
       <input id="roundCount" type="number" inputmode="numeric" min="1" max="30" value="3" required>
       <label for="bidMode">叫地主方式</label>
@@ -103,7 +111,7 @@
       <label class="switch-line" for="privateTable">隐藏牌桌<input id="privateTable" type="checkbox" role="switch"></label>
       <p class="note">隐藏后，知道房间号的人仍能加入或观战。</p>
       <p class="error" role="alert"></p>
-      <button class="btn primary block" id="createBtn" data-online>创建牌桌</button>
+      <button class="btn primary block" id="createBtn" data-online>开桌并观战</button>
     </form>
   </dialog>
 
