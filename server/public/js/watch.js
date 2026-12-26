@@ -94,6 +94,7 @@
     $('togglePlay').innerHTML = icon(auto ? 'pause' : cursor === last ? 'rotate-ccw' : 'play');
     $('watchStatus').textContent = auto ? '播放中' : cursor === last ? '已结束' : '已暂停';
     $('seek').value = cursor;
+    $('seek').setAttribute('aria-valuetext', (cursor ? '第 ' + cursor + ' 步' : '发牌') + '，共 ' + last + ' 步');
     $('progress').textContent = cursor + ' / ' + last;
     $('previous').disabled = cursor === 0;
     $('next').disabled = cursor === last;
@@ -133,7 +134,7 @@
       $('seek').max = frames.length - 1;
       $('playback').hidden = false;
       $('watchBack').href = '/';
-      jump(0, true);
+      jump(0, !document.hidden && !$('infoDialog').open);
     } catch {
       if (controller !== pending) return;
       if (frames.length) {
@@ -141,6 +142,7 @@
         controls();
         ui.toast('暂时无法发牌，请稍后重试。');
       } else {
+        $('watchStatus').textContent = '加载失败';
         ui.sheet('未能加载表演赛', '<p>请检查网络连接后重试。</p><button class="btn primary block" id="tryDemo">重试</button><a class="btn plain block" href="/">返回大厅</a>');
         $('tryDemo').onclick = () => { ui.close(); newDemo(); };
         $('infoDialog').onclose = () => {
@@ -175,12 +177,14 @@
   $('newDemo').onclick = newDemo;
   const hide = () => { if (auto) jump(cursor); };
   const visibility = () => { if (document.hidden) hide(); };
+  const rulesButton = document.querySelector('#watchRoom [data-rules]');
   window.GNDisposeWatch = () => {
     const pending = controller;
     controller = null;
     pending?.abort();
     window.removeEventListener('pagehide', hide);
     document.removeEventListener('visibilitychange', visibility);
+    rulesButton.removeEventListener('click', hide);
     clearTimeout(timer);
     transport?.dispose();
     reset();
@@ -194,6 +198,7 @@
     $('watchTitle').textContent = demo ? 'AI 表演赛' : '观战 ' + roomId;
   }
   if (demo) {
+    rulesButton.addEventListener('click', hide);
     window.addEventListener('pagehide', hide);
     document.addEventListener('visibilitychange', visibility);
     newDemo();

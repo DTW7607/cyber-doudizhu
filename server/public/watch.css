@@ -17,6 +17,8 @@
 #playback .controls, .timeline { display: flex; align-items: center; gap: 8px }
 #playback .icon-btn { color: var(--ink) }
 #playback #togglePlay { color: var(--accent-ink); background: var(--accent) }
+#playback :focus-visible { outline-color: var(--blue); outline-offset: 0 }
+#playback #seek:focus-visible { outline-offset: -2px; border-radius: 12px }
 .timeline { flex: 1; min-width: 0; gap: 16px }
 #progress { white-space: nowrap; font-size: .875rem; color: var(--muted) }
 #seek { flex: 1; width: auto; min-width: 0; height: 44px; cursor: pointer }
@@ -71,7 +73,8 @@
 @media (max-height: 500px) and (min-width: 480px) {
   .watch.playing.replay { --extra: 56px }
   #playback { display: flex; gap: 9px; padding: 0 var(--gutter) }
-  #playback .controls, .timeline { gap: 4px }
+  #playback .controls { gap: 4px }
+  .timeline { gap: 10px }
   #watchRoom .ddz-toolbar { min-height: 39px }
   #watchSeat { min-height: 40px; font-size: .875rem }
   #progress { font-size: .75rem }
