@@ -1,6 +1,6 @@
 {
   "name": "gamenest-landlord",
-  "version": "2.4.0-landlord.2",
+  "version": "2.4.0-landlord.3",
   "description": "赛博斗地主，三人牌桌与实时观战",
   "main": "server.js",
   "engines": {

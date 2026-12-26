@@ -16,7 +16,7 @@ async function setup(t, snapshot) {
 test('only independently connected players can fill seats or start a table', async t => {
   const s = await setup(t);
   const a = await s.client();
-  const create = options => a.call('create_room', { guest:true, game:'doudizhu', options });
+  const create = options => a.call('create_room', { takeSeat:true, guest:true, game:'doudizhu', options });
   assert.equal((await create({mode:'practice'})).code, 'OPTION_INVALID');
   assert.equal((await create({difficulty:'hard'})).code, 'OPTION_INVALID');
   assert.equal((await fetch(s.origin + '/api/exhibition')).status, 404);
@@ -153,7 +153,7 @@ test('migration checks legacy, expired and empty tables on a disposable copy onl
 test('a stale return or restart cannot erase current ready confirmations or bypass them', async t => {
   const s = await setup(t);
   const host = await s.client();
-  await host.call('create_room', {game:'doudizhu',guest:true});
+  await host.call('create_room', {takeSeat:true,game:'doudizhu',guest:true});
   const {roomId} = await host.wait('room_created');
   const other = await s.client(), last = await s.client();
   for (const p of [other, last]) await p.call('join_room', {roomId,guest:true});
@@ -192,7 +192,7 @@ test('a stale return or restart cannot erase current ready confirmations or bypa
 for (const bidMode of ['score', 'rob']) test('empty input cannot pass a bid in ' + bidMode + ' mode', async t => {
   const s = await setup(t);
   const players = await Promise.all([s.client(), s.client(), s.client()]);
-  await players[0].call('create_room', {game:'doudizhu',guest:true,options:{bidMode}});
+  await players[0].call('create_room', {takeSeat:true,game:'doudizhu',guest:true,options:{bidMode}});
   const {roomId} = await players[0].wait('room_created');
   for (const p of players.slice(1)) {
     await p.call('join_room',{roomId,guest:true});

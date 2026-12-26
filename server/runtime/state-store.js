@@ -28,6 +28,14 @@ function validate(snapshot) {
       if (!Number.isInteger(player.index) || player.index < 0 || player.index > 2 || seats.has(player.index) || !ids.has(player.identityId) || seated.has(player.identityId)) throw new Error('Invalid saved seat');
       seats.add(player.index); seated.add(player.identityId);
     }
+    if (room.autoStart !== undefined && typeof room.autoStart !== 'boolean') throw new Error('Invalid start mode');
+    if (room.opening !== undefined) {
+      const draft = room.opening;
+      if (!draft || typeof draft.token !== 'string' || !draft.token ||
+          !(draft.disconnectedAt === null || (Number.isFinite(draft.disconnectedAt) && draft.disconnectedAt >= 0)) ||
+          !room.autoStart || room.phase !== 'lobby' || room.state || room.players.length ||
+          room.readyPlayers?.length || room.bots?.length) throw new Error('Invalid saved empty table');
+    }
     // Check legacy seats for collisions before migrating anything.
     if (room.bots !== undefined) {
       if (!Array.isArray(room.bots) || room.bots.length > 2) throw new Error('Invalid saved opponents');

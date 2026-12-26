@@ -19,8 +19,8 @@ if (process.argv.includes('--referee')) {
   process.once('disconnect', () => process.exit(0));
 }
 
-// The table can host built-in opponents. MCP exposes the normal player's
-// operations only. There is deliberately no strategy or bot-management tool.
+// This adapter represents one external player. It has no table-management
+// identity and never opens a spectator reservation on a player's behalf.
 function listGames() {
   return [{ id:game.name, name:'斗地主', minPlayers:game.minPlayers,
     maxPlayers:game.maxPlayers, hasBot:false, realtime:false }];
@@ -33,7 +33,7 @@ const S = {
   seq: 0,            // increments on every state broadcast
   lastError: null,   // {seq, message, code, at}
   leaving: false, reconnecting: false, revoked: false, paused: false,
-  needsSync: false, reconnectGraceMs: null,
+  needsSync: false, reconnectGraceMs: null, autoStart:false,
 };
 const listeners = new Set();
 const pending = new Map();
@@ -43,7 +43,7 @@ function resetRoom(reason = null) {
   Object.assign(S, {
     match: null, roomId: null, resumeToken: null, state: null, phase: null,
     mySeat: null, game: null, players: [], paused: false, options: {},
-    dissolution: null, roomEndReason: reason, needsSync:false, reconnectGraceMs:null,
+    dissolution: null, roomEndReason: reason, needsSync:false, reconnectGraceMs:null, autoStart:false,
   });
 }
 const resumeData = () => ({
@@ -102,6 +102,7 @@ function applyRoomInfo(m) {
   if (m.phase) S.phase = m.phase;
   if (m.players) S.players = m.players;
   if (m.options) S.options = m.options;
+  if (typeof m.autoStart === 'boolean') S.autoStart = m.autoStart;
   if (Number.isFinite(m.reconnectGraceMs)) S.reconnectGraceMs = m.reconnectGraceMs;
   if ('match' in m) S.match = m.match;
   if ('state' in m) { S.state = m.state; S.seq++; S.needsSync = false; }
@@ -189,7 +190,7 @@ function snapshot(includeState) {
     connected: !!(S.ws && S.ws.readyState === WebSocket.OPEN),
     roomId: S.roomId, roomEndReason: S.roomEndReason || null, game: S.game, mySeat: S.mySeat, phase: S.phase,
     isHost: !!S.players.find((p) => p.index === S.mySeat && p.isHost),
-    needsSync:S.needsSync, reconnectGraceMs:S.reconnectGraceMs,
+    needsSync:S.needsSync, reconnectGraceMs:S.reconnectGraceMs, autoStart:S.autoStart,
     players: S.players, dissolution: S.dissolution, options: S.options, match: S.match,
     seq: S.seq, currentActor: a.currentActor, pendingActors: a.pendingActors,
     isMyTurn: a.isMyTurn, gameOver: a.over, paused: !!(S.paused || S.state?.paused), sessionReplaced: S.revoked,
@@ -235,15 +236,15 @@ tool('get_rules', 'Get the move JSON format and an example for a game. 获取某
   return { game, moveGuide: guides[game], note: 'Operation formats only. Inspect get_state().state and act as an ordinary player. No strategy recommendations.' };
 });
 
-tool('create_room', 'Create a room for a game and become the host (seat 0). 创建房间。', { game: z.literal('doudizhu'), name: z.string().max(16).optional() }, async ({ game, name }) => {
+tool('create_room', 'Create a table and take seat 0 as its host. 创建并入座。已有房间号时请用 join_room。', { game: z.literal('doudizhu'), name: z.string().max(16).optional() }, async ({ game, name }) => {
   if (S.revoked) throw new Error('Session replaced: call identify with a name first.');
   S.leaving = false;
-  const r = await sendAndWait('create_room', { game, name, identityToken: S.identityToken, lang: 'zh' }, 3000);
+  const r = await sendAndWait('create_room', { game, name, takeSeat:true, identityToken: S.identityToken, lang: 'zh' }, 3000);
   if (!r.ok || r.unconfirmed) throw new Error(r.error || 'create_room failed (no response)');
   return snapshot(false);
 });
 
-tool('join_room', 'Join an existing room by room id (shown in the browser). 加入房间。', { roomId: z.string(), name: z.string().max(16).optional() }, async ({ roomId, name }) => {
+tool('join_room', 'Join an existing table by room id. 加入已有牌桌。当 autoStart 为 true 时，三人都准备后自动开局。', { roomId: z.string(), name: z.string().max(16).optional() }, async ({ roomId, name }) => {
   if (S.revoked) throw new Error('Session replaced: call identify with a name first.');
   S.leaving = false;
   const id = roomId.toUpperCase();
@@ -253,7 +254,7 @@ tool('join_room', 'Join an existing room by room id (shown in the browser). 加�
 });
 
 tool('set_option', 'Host only, before start: set a room option (e.g. key totalRounds, value 3). 设置房间选项。', { key: z.string(), value: z.any() }, roomAction('set_option', 'set_option', ({ key, value }) => ({ key, value })));
-tool('ready', 'Set ready explicitly or toggle if omitted. 准备或取消准备。', {ready:z.boolean().optional()}, roomAction('player_ready', 'ready', ({ ready }) => ({ ready })));
+tool('ready', 'Set ready explicitly or toggle if omitted. 准备或取消准备。autoStart 桌三人准备后自动发牌，无需 start_game。', {ready:z.boolean().optional()}, roomAction('player_ready', 'ready', ({ ready }) => ({ ready })));
 
 tool('start_game', 'Host only: start the game (all three players online and ready). 开始游戏。', {}, async () => {
   needRoom();

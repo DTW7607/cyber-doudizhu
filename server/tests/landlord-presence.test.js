@@ -29,7 +29,7 @@ function fixture(t) {
     return ws;
   }
   const host = connect('A');
-  host.call('create_room', { game: 'doudizhu', options: { totalRounds: 1 } });
+  host.call('create_room', { takeSeat:true, game: 'doudizhu', options: { totalRounds: 1 } });
   const room = tables.rooms.get(host.roomId);
   const join = name => {
     const ws = connect(name);
@@ -47,7 +47,7 @@ test('transport loss hides the table immediately, notifies watchers on expiry an
   assert.deepEqual((await directory.wait('room_list')).rooms, []);
   await owner.call('identify', {name: '青禾'});
   const identity = await owner.wait('identified');
-  await owner.call('create_room', { game: 'doudizhu' });
+  await owner.call('create_room', { takeSeat:true, game: 'doudizhu' });
   const { roomId } = await owner.wait('room_created');
   const listing = await directory.wait('room_list', m => m.rooms.length === 1);
   assert.equal(listing.rooms[0].roomId, roomId);
@@ -67,7 +67,7 @@ test('transport loss hides the table immediately, notifies watchers on expiry an
   assert.equal((await client.call('join_room', { identityToken: identity.identityToken, roomId, resumeOnly: true })).code, 'SEAT_EXPIRED');
   assert.equal((await client.call('identify', {identityToken: identity.identityToken})).ok, true);
   assert.equal((await client.wait('identified')).roomId, null);
-  assert.equal((await client.call('create_room', {game:'doudizhu'})).ok, true);
+  assert.equal((await client.call('create_room', {takeSeat:true,game:'doudizhu'})).ok, true);
 });
 
 test('closing the final tab on an explicit logout immediately releases the saved seat', t => {

@@ -45,6 +45,15 @@ async function verify(source) {
         resumed++;
       }
       const actual = s.snapshot().rooms.find(r => r.id === saved.id);
+      if (saved.opening) {
+        const deadline = presence.deadline(saved, saved.opening);
+        if (actual) {
+          assert.equal(actual.opening.token, saved.opening.token);
+          assert.equal(actual.players.length, 0);
+          assert.ok(deadline == null || deadline > started);
+        } else assert.ok(deadline != null && deadline <= Date.now());
+        continue;
+      }
       if (missing.length === saved.players.length) {
         assert.equal(actual, undefined);
         continue;
@@ -70,7 +79,15 @@ async function verify(source) {
         voting.continueNoVotes = voting.votes.filter(v => v === 'no').length;
         if (expected.board) expected.board.continueVoting = structuredClone(voting);
       }
-      assert.deepEqual(actual.state, expected);
+      // Resuming all three pre-confirmed seats can legitimately start the
+      // next deal on an automatic table. No unready seat may trigger it.
+      if (saved.autoStart && saved.phase !== 'playing' && actual.phase === 'playing') {
+        assert.equal(actual.players.length, 3);
+        assert.ok(actual.players.every(p => saved.readyPlayers.includes(p.index)));
+        assert.equal(actual.state.phase, 'bidding');
+        assert.equal(actual.revision, (saved.revision || 0) + 1);
+        assert.deepEqual(actual.state.cumulativeScore, expected?.cumulativeScore || [0,0,0]);
+      } else assert.deepEqual(actual.state, expected);
     }
     const users = data => data.identities.map(([, u]) => u).sort((a, b) => a.id.localeCompare(b.id));
     const before = s.snapshot();

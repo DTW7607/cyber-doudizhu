@@ -324,7 +324,7 @@
   function saveRoom() {
     const options = { totalRounds: Number($('roundCount').value), bidMode: $('bidMode').value, isPrivate: $('privateTable').checked };
     if (!validOptions(options)) return ui.showError('请选择有效的叫牌方式和 1–30 局。');
-    if ($('createForm').dataset.edit !== 'true') return openTable('create_room', { game: 'doudizhu', options });
+    if ($('createForm').dataset.edit !== 'true') return openTable('create_room', { game: 'doudizhu', takeSeat: true, options });
     run(async () => {
       for (const [key, value] of Object.entries(options)) {
         const previous = key === 'isPrivate' ? room.isPrivate : room.options[key];

@@ -33,7 +33,7 @@ function directoryEntry(room, presence, paused) {
       index, name: vacant ? '' : name, vacant, online,
     })),
     playerCount: count, humanCount: count, maxPlayers: 3,
-    canJoin: count < 3 && !ended, paused,
+    canJoin: count < 3 && !ended, autoStart: !!room.autoStart, paused,
     status: playing ? (ended ? 'finished' : paused ? 'paused' : 'playing') : count === 3 ? 'full' : 'waiting',
     hostName: room.players.get(room.host)?.name || '', phase: room.phase, createdAt: room.createdAt,
     bidMode: room.options.bidMode, totalRounds: playing ? room.state.totalRounds : room.options.totalRounds,

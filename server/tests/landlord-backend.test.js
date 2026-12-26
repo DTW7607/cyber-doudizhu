@@ -28,12 +28,12 @@ test('anonymous identity, all-room listing, private state, reconnect, restart an
     a.send('set_name',{name:'Al\u200bice'});assert.equal((await a.wait('error')).code,'NAME_INVALID');
     duplicate.send('identify',{identityToken:'invalid'});assert.equal((await duplicate.wait('error')).code,'IDENTITY_INVALID');
     const settings=await client();await identify(settings,'Settings');
-    settings.send('create_room',{game:'doudizhu',options:{bidMode:'rob'}});assert.equal((await settings.wait('room_created')).options.bidMode,'rob');
+    settings.send('create_room',{takeSeat:true,game:'doudizhu',options:{bidMode:'rob'}});assert.equal((await settings.wait('room_created')).options.bidMode,'rob');
     settings.send('leave_room',{});await settings.wait('left_room');
-    settings.send('create_room',{game:'doudizhu'});assert.equal((await settings.wait('room_created')).options.bidMode,'score');
+    settings.send('create_room',{takeSeat:true,game:'doudizhu'});assert.equal((await settings.wait('room_created')).options.bidMode,'score');
     settings.send('leave_room',{});await settings.wait('left_room');
-    a.send('create_room',{game:'chess'});assert.equal((await a.wait('error')).message,'无效的游戏类型');
-    a.send('create_room',{game:'doudizhu',options:{totalRounds:3,bidMode:'score'}});const created=await a.wait('room_created');const roomId=created.roomId;assert.equal(created.options.bidMode,'score');assert.equal(created.options.playTimeLimit,0);
+    a.send('create_room',{takeSeat:true,game:'chess'});assert.equal((await a.wait('error')).message,'无效的游戏类型');
+    a.send('create_room',{takeSeat:true,game:'doudizhu',options:{totalRounds:3,bidMode:'score'}});const created=await a.wait('room_created');const roomId=created.roomId;assert.equal(created.options.bidMode,'score');assert.equal(created.options.playTimeLimit,0);
     b.send('join_room',{roomId});await b.wait('room_joined');c.send('join_room',{roomId});await c.wait('room_joined');
     let listed=await (await fetch(`${server.origin}/api/rooms`)).json();
     assert.equal(listed.rooms[0].status,'full');assert.equal(listed.rooms[0].canJoin,false);
@@ -47,7 +47,7 @@ test('anonymous identity, all-room listing, private state, reconnect, restart an
     listed=await (await fetch(`${server.origin}/api/rooms`)).json();assert.equal(listed.rooms[0].status,'playing');
     await identify(duplicate,'Mallory');
     duplicate.send('join_room',{roomId,resumeToken:created.resumeToken});assert.equal((await duplicate.wait('error')).code,'GAME_STARTED');
-    a.send('create_room',{game:'doudizhu'});assert.equal((await a.wait('error')).code,'ACTIVE_ROOM');
+    a.send('create_room',{takeSeat:true,game:'doudizhu'});assert.equal((await a.wait('error')).code,'ACTIVE_ROOM');
     a.send('game_restart',{});assert.equal((await a.wait('error')).code,'GAME_IN_PROGRESS');
     a.send('dissolve_vote',{agree:true});assert.equal((await a.wait('error')).code,'DISSOLVE_UNAVAILABLE');
     c.ws.close();
@@ -82,7 +82,7 @@ test('single-login tokens, private identity directory, paused vacancies and exac
     const a=await connect(), b=await connect(), c=await connect();
     const first=await login(a,{name:'Ａlice'});
     await login(b,{name:'Bob'});await login(c,{name:'Carol'});
-    a.send('create_room',{game:'doudizhu',options:{bidMode:'score',totalRounds:3}});
+    a.send('create_room',{takeSeat:true,game:'doudizhu',options:{bidMode:'score',totalRounds:3}});
     const room=await a.wait('room_created'), roomId=room.roomId;
     b.send('join_room',{roomId});await b.wait('room_joined');c.send('join_room',{roomId});await c.wait('room_joined');
     const started = await startWhenReady(a,b,c);
@@ -122,7 +122,7 @@ test('single-login tokens, private identity directory, paused vacancies and exac
     const vacancy=list.rooms.find(r=>r.roomId===roomId);assert.equal(vacancy.canJoin,true);assert.equal(vacancy.playerCount,2);assert.equal(vacancy.status,'paused');
     assert.deepEqual(vacancy.seats[actor],{index:actor,name:'',vacant:true,online:false});
     // The leaving identity is no longer tied to the table and may create a different room.
-    seated[actor].send('create_room',{game:'doudizhu'});const other=await seated[actor].wait('room_created');assert.notEqual(other.roomId,roomId);
+    seated[actor].send('create_room',{takeSeat:true,game:'doudizhu'});const other=await seated[actor].wait('room_created');assert.notEqual(other.roomId,roomId);
     const d=await connect();await login(d,{name:'Replacement'});d.send('join_room',{roomId});const inherited=await d.wait('room_joined');
     assert.equal(inherited.playerIndex,actor);assert.deepEqual(inherited.state.hands[actor],before.hands[actor]);
     assert.equal(inherited.state.landlord,actor);assert.equal(inherited.state.currentPlayer,actor);

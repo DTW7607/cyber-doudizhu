@@ -5,7 +5,7 @@ const {StateStore,validate}=require('../runtime/state-store');
 const {Tables}=require('../runtime/tables');
 const game=require('../games/doudizhu');
 async function login(s,name){const c=await s.client();await c.call('identify',{name});c.identity=await c.wait('identified');return c;}
-async function table(s){const a=await login(s,'Audit-A'),b=await login(s,'Audit-B'),c=await login(s,'Audit-C');await a.call('create_room',{game:'doudizhu',options:{totalRounds:1}});const room=await a.wait('room_created');for(const p of [b,c]){await p.call('join_room',{roomId:room.roomId});await p.wait('room_joined');}for(const p of [a,b,c])await p.call('player_ready',{ready:true});await a.call('start_game');const views=await Promise.all([a,b,c].map(p=>p.wait('game_started')));return {players:[a,b,c],room,views};}
+async function table(s){const a=await login(s,'Audit-A'),b=await login(s,'Audit-B'),c=await login(s,'Audit-C');await a.call('create_room',{takeSeat:true,game:'doudizhu',options:{totalRounds:1}});const room=await a.wait('room_created');for(const p of [b,c]){await p.call('join_room',{roomId:room.roomId});await p.wait('room_joined');}for(const p of [a,b,c])await p.call('player_ready',{ready:true});await a.call('start_game');const views=await Promise.all([a,b,c].map(p=>p.wait('game_started')));return {players:[a,b,c],room,views};}
 
 test('requests commit before acknowledgement; duplicates, stale moves and conflicting IDs do not act twice',async()=>{
  const s=await service();try{
@@ -49,7 +49,7 @@ test('logout revokes bearer but preserves identity; normalized names and rejecte
   await a.call('logout');await a.wait('logged_out');
   const old=await s.client();old.send('identify',{identityToken:token});assert.equal((await old.wait('error')).code,'IDENTITY_INVALID');
   const fresh=await login(s,' name ');assert.equal(fresh.identity.userId,id);
-  assert.equal((await fresh.call('create_room',{game:'doudizhu',options:{totalRounds:99}})).code,'OPTION_INVALID');
+  assert.equal((await fresh.call('create_room',{takeSeat:true,game:'doudizhu',options:{totalRounds:99}})).code,'OPTION_INVALID');
   assert.equal(s.snapshot().rooms.length,0);assert.equal(s.snapshot().identities.length,1);
   assert.equal((await fetch(s.origin+'/api/users')).status,404);
  }finally{await s.close();}

@@ -6,7 +6,7 @@ const game=require('../games/doudizhu');
 async function setup(s){
  const players=[];
  for(const name of ['Watch-A','Watch-B','Watch-C']){const p=await s.client();await p.call('identify',{name});players.push(p);}
- await players[0].call('create_room',{game:'doudizhu',options:{totalRounds:1}});const room=await players[0].wait('room_created');
+ await players[0].call('create_room',{takeSeat:true,game:'doudizhu',options:{totalRounds:1}});const room=await players[0].wait('room_created');
  for(const p of players.slice(1))await p.call('join_room',{roomId:room.roomId});
  return {players,room};
 }
@@ -53,7 +53,7 @@ test('spectator projection hides all hands at bidding, play, round settlement an
 });
 test('watchers follow lobby removal and offline-vote dissolution; private rooms stay unlisted',async()=>{
  const s=await service();try{
-  const a=await s.client();await a.call('identify',{name:'Owner'});await a.call('create_room',{game:'doudizhu'});const room=await a.wait('room_created');
+  const a=await s.client();await a.call('identify',{name:'Owner'});await a.call('create_room',{takeSeat:true,game:'doudizhu'});const room=await a.wait('room_created');
   await a.call('set_private',{isPrivate:true});assert.equal((await(await fetch(s.origin+'/api/rooms')).json()).rooms.length,0);
   const w=await s.client();assert.equal((await w.call('watch_room',{roomId:'MISSING'})).code,'ROOM_NOT_FOUND');
   await w.call('watch_room',{roomId:room.roomId});hidden(await w.wait('room_watched'));await a.call('leave_room');await w.wait('room_dissolved');

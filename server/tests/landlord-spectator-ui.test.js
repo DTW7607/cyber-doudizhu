@@ -12,7 +12,7 @@ test('spectator page renders three hidden hands, public cards, scores and reconn
     await player.call('identify', {name});
     players.push(player);
   }
-  await players[0].call('create_room', {game:'doudizhu'});
+  await players[0].call('create_room', {takeSeat:true,game:'doudizhu'});
   const {roomId} = await players[0].wait('room_created');
   for (const p of players.slice(1)) await p.call('join_room', {roomId});
   const {w, $, find, sockets} = await page('/watch.html?room=' + roomId);
@@ -54,7 +54,7 @@ test('old demo links open the live directory without creating a seat, match or i
   assert.equal(w.localStorage.length + w.sessionStorage.length, 0);
   assert.equal(fs.existsSync(server.file), false);
   const a = await server.client();
-  assert.ok((await a.call('create_room',{game:'doudizhu',guest:true})).ok);
+  assert.ok((await a.call('create_room',{takeSeat:true,game:'doudizhu',guest:true})).ok);
   const {roomId} = await a.wait('room_created');
   await until(() => find('.room-row'));
   assert.ok(find('#watch-' + roomId));
@@ -65,7 +65,7 @@ test('old demo links open the live directory without creating a seat, match or i
 test('watching a reserved table displays expiry and returns to a live directory when it closes', async t => {
   const {server, page} = await harness(t, {GAMENEST_WAITING_GRACE_MS:'450'});
   const host = await server.client();
-  await host.call('create_room', {name:'Observer test', game:'doudizhu'});
+  await host.call('create_room', {takeSeat:true,name:'Observer test', game:'doudizhu'});
   const {roomId} = await host.wait('room_created');
   const p = await page('/watch.html');
   await until(() => p.find('.room-row'));
@@ -78,7 +78,7 @@ test('watching a reserved table displays expiry and returns to a live directory 
   assert.match(p.$('persistentStatus').textContent, /自动关闭/);
   assert.equal(p.w.location.search, '');
   const next = await server.client();
-  await next.call('create_room', {name:'Next table', game:'doudizhu'});
+  await next.call('create_room', {takeSeat:true,name:'Next table', game:'doudizhu'});
   await until(() => p.find('.room-row'));
   assert.equal(p.w.localStorage.length + p.w.sessionStorage.length, 0);
 });
