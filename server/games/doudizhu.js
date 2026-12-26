@@ -533,8 +533,8 @@ exports.getCurrentActor = function(state) { return state.currentPlayer; };
 
 // Hide other players' cards (and draw piles) from each client.
 const { maskView } = require('./lib/hidden');
-exports.playerView = function (state, playerIndex) {
-  var opts = { piles: state.phase === 'bidding' ? ['bottomCards'] : [] };
+exports.playerView = function (state, playerIndex, options = {}) {
+  var opts = { keepHiddenAfterWin: options.keepHiddenAfterWin, piles: state.phase === 'bidding' ? ['bottomCards'] : [] };
   var view = maskView(state, playerIndex, opts);
   if (view === state) return state;
   // Rebuild the derived board for old checkpoints and seat/vote changes too.

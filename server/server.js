@@ -7,6 +7,7 @@ const { WebSocketServer } = require('ws');
 const compression = require('compression');
 const QRCode = require('qrcode');
 const { Tables } = require('./runtime/tables');
+const { exhibition } = require('./runtime/match');
 const { getNextPort } = require('./startup-port');
 const release = require('./package.json').version;
 const app = express();
@@ -28,6 +29,15 @@ app.use(['/api/rooms', '/api/room-exists'], (req, res, next) => {
   next();
 });
 app.get('/api/rooms',(req,res)=>res.set('Cache-Control','no-store').json({rooms:tables.list()}));
+app.get('/api/exhibition', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    res.json(exhibition());
+  } catch (error) {
+    console.error('[exhibition]', error.message);
+    res.status(503).json({ error: 'exhibition_unavailable' });
+  }
+});
 app.get('/api/room-exists/:roomId',(req,res)=>res.set('Cache-Control','no-store').json({exists:tables.rooms.has(req.params.roomId.toUpperCase())}));
 function shareUrl(req) {
   const room=typeof req.query.room==='string'?req.query.room.trim().toUpperCase():'';

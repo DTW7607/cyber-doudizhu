@@ -1,27 +1,86 @@
 'use strict';
-// Read a private v1 checkpoint; all mutation occurs in a disposable copy.
-const fs=require('node:fs'),assert=require('node:assert/strict');
-const {service}=require('../tests/helpers/service');
-const {validate}=require('../runtime/state-store');
-(async()=>{
- const source=process.argv[2];if(!source)throw Error('Usage: node scripts/verify-migration.js /private/state.json');
- const bytes=fs.readFileSync(source),original=validate(JSON.parse(bytes)),s=await service({snapshot:original});
- try{
-  for(const savedRoom of original.rooms){
-   for(const player of savedRoom.players){
-    const token=original.identities.find(([,u])=>u.id===player.identityId)[0],client=await s.client();
-    assert.equal((await client.call('identify',{identityToken:token})).ok,true);await client.wait('identified');
-    assert.equal((await client.call('join_room',{roomId:savedRoom.id})).ok,true);
-    const joined=await client.wait('room_joined');assert.equal(joined.playerIndex,player.index);
-    if(savedRoom.state){assert.deepEqual(joined.state.hands[player.index],savedRoom.state.hands[player.index]);assert.deepEqual(joined.state.cumulativeScore,savedRoom.state.cumulativeScore);assert.deepEqual(joined.state.roundHistory,savedRoom.state.roundHistory);}
-   }
-   assert.deepEqual(s.snapshot().rooms.find(r=>r.id===savedRoom.id).state,savedRoom.state);
+// All reconnects and checkpoint writes happen in a disposable directory.
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const { service } = require('../tests/helpers/service');
+const { validate } = require('../runtime/state-store');
+const { Presence } = require('../runtime/presence');
+
+async function verify(source) {
+  const bytes = fs.readFileSync(source);
+  const original = validate(JSON.parse(bytes));
+  const presence = new Presence();
+  const started = Date.now();
+  const s = await service({ snapshot: original, env: { TEST_BOT_MS: '600000' } });
+  try {
+    let released = 0, resumed = 0;
+    const tokens = new Map(original.identities.map(([token, user]) => [user.id, token]));
+    for (const saved of original.rooms) {
+      const expected = structuredClone(saved.state);
+      const missing = [];
+      for (const p of saved.players) {
+        const client = await s.client();
+        assert.ok((await client.call('identify', { identityToken: tokens.get(p.identityId) })).ok);
+        const identity = await client.wait('identified');
+        const result = await client.call('join_room', {
+          roomId: saved.id, resumeOnly: true, resumeToken: identity.resumeToken,
+        });
+        const deadline = presence.deadline(saved, p);
+        if (!result.ok) {
+          assert.equal(result.code, 'SEAT_EXPIRED');
+          assert.ok(deadline != null && deadline <= Date.now());
+          missing.push(p.index);
+          released++;
+          continue;
+        }
+        assert.ok(deadline == null || deadline > started);
+        const joined = await client.wait('room_joined');
+        assert.equal(joined.playerIndex, p.index);
+        if (saved.phase === 'playing') {
+          assert.deepEqual(joined.state.hands[p.index], saved.state.hands[p.index]);
+          assert.deepEqual(joined.state.cumulativeScore, saved.state.cumulativeScore);
+          assert.deepEqual(joined.state.roundHistory, saved.state.roundHistory);
+        }
+        resumed++;
+      }
+      const actual = s.snapshot().rooms.find(r => r.id === saved.id);
+      if (missing.length === saved.players.length) {
+        assert.equal(actual, undefined);
+        continue;
+      }
+      const voting = expected?.continueVoting;
+      if (voting?.votes && missing.length) {
+        for (const index of missing) voting.votes[index] = null;
+        voting.continueYesVotes = voting.votes.filter(v => v === 'yes').length;
+        voting.continueNoVotes = voting.votes.filter(v => v === 'no').length;
+      }
+      assert.deepEqual(actual.state, expected);
+      assert.deepEqual(actual.bots || [], saved.bots || []);
+    }
+    const users = data => data.identities.map(([, u]) => u).sort((a, b) => a.id.localeCompare(b.id));
+    const before = s.snapshot();
+    assert.deepEqual(users(before), users(original));
+    await s.stop();
+    await s.start();
+    const after = s.snapshot();
+    assert.deepEqual(users(after), users(original));
+    assert.deepEqual(after.rooms.map(r => r.state), before.rooms.map(r => r.state));
+    assert.ok(fs.readFileSync(source).equals(bytes));
+    return { ok: true, version: original.version, identities: original.identities.length,
+      rooms: after.rooms.length, closed: original.rooms.length - after.rooms.length,
+      released, resumed, checks: ['original untouched', 'live seats resumed', 'expired seats released',
+        'hands, scores, history and turn unchanged', 'restart preserved game state'] };
+  } finally {
+    await s.close();
   }
-  const identities=original.identities.map(([,u])=>u).sort((a,b)=>a.id.localeCompare(b.id));
-  assert.deepEqual(s.snapshot().identities.map(([,u])=>u).sort((a,b)=>a.id.localeCompare(b.id)),identities);
-  await s.stop();await s.start();
-  for(const r of original.rooms)assert.deepEqual(s.snapshot().rooms.find(x=>x.id===r.id).state,r.state);
-  assert.ok(fs.readFileSync(source).equals(bytes));
-  console.log(JSON.stringify({ok:true,version:original.version,identities:identities.length,rooms:original.rooms.length,checks:['original untouched','each occupied seat resumed','all hands, scores, history and turn unchanged','restart preserved game state']}));
- }finally{await s.close();}
-})().catch(e=>{console.error(e.message);process.exitCode=1;});
+}
+
+if (require.main === module) {
+  if (!process.argv[2]) throw Error('Usage: node scripts/verify-migration.js /private/state.json');
+  verify(process.argv[2]).then(result => console.log(JSON.stringify(result))).catch(error => {
+    // Assertion diffs can contain tokens and hands from a private checkpoint.
+    console.error(error.code === 'ERR_ASSERTION' ? 'Checkpoint verification failed' : error.message);
+    process.exitCode = 1;
+  });
+}
+module.exports = { verify };

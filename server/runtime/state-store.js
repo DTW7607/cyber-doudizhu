@@ -27,6 +27,18 @@ function validate(snapshot) {
       if (!Number.isInteger(player.index) || player.index < 0 || player.index > 2 || seats.has(player.index) || !ids.has(player.identityId) || seated.has(player.identityId)) throw new Error('Invalid saved seat');
       seats.add(player.index); seated.add(player.identityId);
     }
+    // v1 tables can optionally have local opponents. These are deliberately
+    // outside the identity list and cannot own or keep a table alive.
+    if (room.bots !== undefined) {
+      if (!Array.isArray(room.bots) || room.bots.length > 2) throw new Error('Invalid saved opponents');
+      for (const bot of room.bots) {
+        if (!bot || !Number.isInteger(bot.index) || bot.index < 0 || bot.index > 2 ||
+            seats.has(bot.index) || !['easy', 'normal', 'hard'].includes(bot.difficulty)) {
+          throw new Error('Invalid saved opponent');
+        }
+        seats.add(bot.index);
+      }
+    }
     if (room.phase === 'playing') {
       const s = room.state;
       if (!s || !Array.isArray(s.hands) || s.hands.length !== 3 || !s.hands.every(Array.isArray) || !Array.isArray(s.cumulativeScore) || s.cumulativeScore.length !== 3 || !s.cumulativeScore.every(Number.isFinite)) throw new Error('Invalid saved game');
