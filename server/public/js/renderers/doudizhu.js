@@ -10,6 +10,7 @@
   const name = index => index === self && !options.watching ? '你' : person(index).name;
   const bidding = () => state.phase === 'bidding';
   const settled = () => ['roundEnd', 'over'].includes(state.phase);
+  const fullTable = () => players.length === 3 && players.every(p => !p.vacant && p.online !== false);
   const blocked = () => options.watching || state.paused || window._gnMoveBusy;
   const myTurn = () => !options.watching && !state.paused && !settled() && state.currentPlayer === self;
   const target = () => state.lastPlay && state.lastPlay.player !== self ? state.lastPlay.play : null;
@@ -178,10 +179,9 @@
     if (state.phase === 'roundEnd') return control('next', '下一局', 'play');
     if (state.phase === 'over') {
       const host = person(self).isHost;
-      const complete = players.length === 3 && players.every(p => !p.vacant && p.online !== false);
       const back = table?.options?.mode !== 'practice' ? control('waiting', '返回准备区') : '';
       const restart = state.totalRounds === 1 ? '再来一局' : '再来一场';
-      return control('leave', '返回大厅') + back + (complete ? control('again', host ? restart : '请求再来', 'play') : '');
+      return control('leave', '返回大厅') + back + (fullTable() ? control('again', host ? restart : '请求再来', 'play') : '');
     }
     if (!myTurn()) return '';
     if (bidding()) {
@@ -198,7 +198,7 @@
       (hand.selection.size ? control('reset', '重选') : '') + control('play', '出牌', 'play', !validity().valid);
   }
   function votePanel() {
-    if (options.watching || state.totalRounds !== state.currentRound || state.paused) return '';
+    if (options.watching || state.totalRounds !== state.currentRound || state.paused || !fullTable()) return '';
     const tally = state.continueVoting, yes = tally?.continueYesVotes || 0;
     const mine = tally?.votes?.[self];
     return `<details class="ddz-vote"><summary>${yes ? '加局 ' + yes + '/3' : '加局'}${icon('plus')}</summary>

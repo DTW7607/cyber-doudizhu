@@ -49,10 +49,13 @@ async function verify(source) {
         continue;
       }
       const voting = expected?.continueVoting;
-      if (voting?.votes && missing.length) {
-        for (const index of missing) voting.votes[index] = null;
+      if (missing.some(index => voting?.votes?.[index] != null)) {
+        for (const index of missing) {
+          if (index < voting.votes.length) voting.votes[index] = null;
+        }
         voting.continueYesVotes = voting.votes.filter(v => v === 'yes').length;
         voting.continueNoVotes = voting.votes.filter(v => v === 'no').length;
+        if (expected.board) expected.board.continueVoting = structuredClone(voting);
       }
       assert.deepEqual(actual.state, expected);
       assert.deepEqual(actual.bots || [], saved.bots || []);

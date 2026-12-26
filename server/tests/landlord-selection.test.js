@@ -97,3 +97,21 @@ test('unbeatable play offers one explicit pass without sending automatically', (
   assert.equal(f.w.moves[0].pass, true);
  } finally {f.d.window.close()}
 });
+
+test('at settlement, extension and rematch require all three seats, but leaving stays available', () => {
+  const f = fixture();
+  try {
+    const button = key => f.w.document.querySelector('[data-action="' + key + '"]');
+    f.s.phase = 'over';
+    f.s.totalRounds = f.s.currentRound;
+    f.draw();
+    assert.ok(button('yes') && button('again'));
+    for (const status of [{ online:false }, { vacant:true }]) {
+      f.w.gamePlayers[1] = { name:'B', ...status };
+      f.draw();
+      assert.equal(button('yes'), null);
+      assert.equal(button('again'), null);
+      assert.ok(button('leave') && button('waiting'));
+    }
+  } finally { f.d.window.close(); }
+});

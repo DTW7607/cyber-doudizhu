@@ -60,12 +60,34 @@ test('departed final-round vote is removed in both views; only three current occ
   const {players:[a,b,c],room}=await table(s);
   await a.call('game_move',{action:'continue_vote',vote:'yes'});await b.call('game_move',{action:'continue_vote',vote:'yes'});
   await b.call('leave_room');await b.wait('left_room');
+  const persisted = s.snapshot().rooms[0].state;
+  assert.deepEqual(persisted.board.continueVoting, persisted.continueVoting);
   const x=await login(s,'Vote replacement');await x.call('join_room',{roomId:room.roomId});const joined=await x.wait('room_joined');
   assert.equal(joined.state.continueVoting.votes[1],null);assert.equal(joined.state.board.continueVoting.votes[1],null);
   await c.call('game_move',{action:'continue_vote',vote:'yes'});assert.equal(s.snapshot().rooms[0].state.totalRounds,1);
   await x.call('game_move',{action:'continue_vote',vote:'yes'});assert.equal(s.snapshot().rooms[0].state.totalRounds,4);
   await x.call('game_move',{action:'continue_vote',vote:'yes'});assert.equal(s.snapshot().rooms[0].state.totalRounds,4);
  }finally{await s.close();}
+});
+
+test('migration clears expired voters without extending sparse legacy ballots', async t => {
+  const { verify } = require('../scripts/verify-migration');
+  const s = await service();
+  t.after(() => s.close());
+  const { players } = await table(s);
+  await players[0].call('game_move', { action:'continue_vote', vote:'yes' });
+  await s.stop();
+  const source = s.snapshot();
+  const room = source.rooms[0];
+  room.players[2].disconnectedAt = 1;
+  // v1 persisted only indices up through the last voter.
+  room.state.continueVoting.votes = ['yes'];
+  room.state.board.continueVoting.votes = ['yes'];
+  fs.writeFileSync(s.file, JSON.stringify(source));
+  const result = await verify(s.file);
+  assert.equal(result.released, 1);
+  assert.equal(result.resumed, 2);
+  assert.deepEqual(s.snapshot(), source);
 });
 
 test('version-1 migration and graceful restart preserve identities, hands, score, history, vacancies and turn',async()=>{
@@ -110,6 +132,11 @@ test('last explicit departure removes playing and completed tables and notifies 
    const watcher=await s.client();await watcher.call('watch_room',{roomId:room.roomId});await watcher.wait('room_watched');
    await players[0].call('leave_room');await players[1].call('leave_room');
    assert.equal(s.snapshot().rooms[0].players.length,1);
+   if (phase === 'over') {
+    const vote = await players[2].call('game_move', {action:'continue_vote', vote:'yes'});
+    assert.equal(vote.code, 'PLAYERS_REQUIRED');
+    assert.equal(s.snapshot().rooms[0].state.continueVoting, null);
+   }
    assert.equal((await players[2].call('leave_room')).ok,true);
    await watcher.wait('room_dissolved');assert.equal(s.snapshot().rooms.length,0);
    assert.equal((await(await fetch(s.origin+'/api/rooms')).json()).rooms.length,0);

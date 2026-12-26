@@ -238,10 +238,12 @@ class Tables {
     ws.roomId = null;
     if (!info) return;
     room.players.delete(ws); room.readyPlayers.delete(info.index); room.votes.clear();
-    if (room.state?.continueVoting?.votes) {
-      room.state.continueVoting.votes[info.index] = null;
-      room.state.continueVoting.continueYesVotes = room.state.continueVoting.votes.filter(v=>v==='yes').length;
-      room.state.continueVoting.continueNoVotes = room.state.continueVoting.votes.filter(v=>v==='no').length;
+    const ballot = room.state?.continueVoting;
+    if (ballot?.votes?.[info.index] != null) {
+      ballot.votes[info.index] = null;
+      ballot.continueYesVotes = ballot.votes.filter(v => v === 'yes').length;
+      ballot.continueNoVotes = ballot.votes.filter(v => v === 'no').length;
+      if (room.state.board) room.state.board.continueVoting = structuredClone(ballot);
     }
   }
   closeRoom(room, reason, message) {
@@ -580,6 +582,12 @@ class Tables {
     if(type==='game_move'){
       if(room.phase!=='playing' || !room.state)return fail('game_not_playing','牌局尚未开始。');
       if(this.paused(room))return fail('GAME_PAUSED','牌局已暂停，请等待三位玩家入座并在线。');
+      // Finished tables remain readable, but cannot start another round with
+      // a vacancy or a disconnected player, even via a pending extension vote.
+      if (data.action === 'continue_vote' && finished(room)) {
+        if (occupied(room) !== 3) return fail('PLAYERS_REQUIRED','座位未满，请返回准备区。');
+        if ([...room.players].some(([socket,p]) => !online(socket,p))) return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
+      }
       if(data.expectedRevision!==undefined && data.expectedRevision!==room.revision){this.broadcastState(room);return fail('STALE_STATE','牌局已更新，请按最新状态重试。');}
       const error = this.play(room, info.index, data);
       if (error) return fail(error);
