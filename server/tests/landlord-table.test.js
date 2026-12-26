@@ -149,3 +149,62 @@ test('migration checks legacy, expired and empty tables on a disposable copy onl
   assert.equal(result.vacated, 2);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), source);
 });
+
+test('a stale return or restart cannot erase current ready confirmations or bypass them', async t => {
+  const s = await setup(t);
+  const host = await s.client();
+  await host.call('create_room', {game:'doudizhu',guest:true});
+  const {roomId} = await host.wait('room_created');
+  const other = await s.client(), last = await s.client();
+  for (const p of [other, last]) await p.call('join_room', {roomId,guest:true});
+  for (const p of [other, last]) await p.call('player_ready', {ready:true});
+  await s.stop();
+  const previous = s.snapshot();
+  const table = previous.rooms[0];
+  table.state = startMatch(table.options);
+  table.state.phase = 'over';
+  table.state.winner = -2;
+  table.phase = 'playing';
+  fs.writeFileSync(s.file, JSON.stringify(previous));
+  await s.start();
+  const seats = [];
+  for (const p of table.players) {
+    const client = await s.client();
+    const [identityToken] = previous.identities.find(([,user]) => user.id === p.identityId);
+    assert.ok((await client.call('join_room', {roomId,identityToken,resumeOnly:true})).ok);
+    seats.push(client);
+  }
+  const [a,b,c] = seats;
+  assert.ok((await a.call('return_to_room')).ok);
+  await b.call('player_ready',{ready:true});
+  const ready = s.snapshot().rooms[0];
+  assert.deepEqual(ready.readyPlayers, [1]);
+  await c.call('return_to_room');
+  assert.deepEqual(s.snapshot().rooms[0].readyPlayers, [1]);
+  assert.equal((await a.call('game_restart')).ok, false);
+  assert.equal((await c.call('request_restart')).ok, false);
+  assert.equal((await a.call('start_game', {ready:true})).code, 'READY_REQUIRED');
+  assert.deepEqual(s.snapshot().rooms[0], ready);
+  await c.call('player_ready',{ready:true});
+  assert.ok((await a.call('start_game',{ready:true})).ok);
+});
+
+for (const bidMode of ['score', 'rob']) test('empty input cannot pass a bid in ' + bidMode + ' mode', async t => {
+  const s = await setup(t);
+  const players = await Promise.all([s.client(), s.client(), s.client()]);
+  await players[0].call('create_room', {game:'doudizhu',guest:true,options:{bidMode}});
+  const {roomId} = await players[0].wait('room_created');
+  for (const p of players.slice(1)) {
+    await p.call('join_room',{roomId,guest:true});
+    await p.call('player_ready',{ready:true});
+  }
+  await players[0].call('start_game',{ready:true});
+  const before = s.snapshot().rooms[0];
+  const actor = players[before.state.currentPlayer];
+  for (const data of [{}, null]) {
+    assert.equal((await actor.call('game_move', data)).ok, false);
+    assert.deepEqual(s.snapshot().rooms[0], before);
+  }
+  assert.ok((await actor.call('game_move', {pass:true})).ok);
+  assert.equal(s.snapshot().rooms[0].revision, before.revision + 1);
+});

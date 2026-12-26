@@ -484,10 +484,19 @@ class Tables {
       else return fail('OPTION_INVALID','不支持的设置。');
       return this.broadcast(room);
     }
+    // A previous game's score remains on the table in the waiting room.
+    // Only the actual result screen can authorize a rematch.
+    if (type === 'game_restart' || type === 'request_restart') {
+      if (room.phase !== 'playing') return fail('READY_REQUIRED','已回到准备区，请等待玩家准备。');
+      if (!finished(room)) return fail('GAME_IN_PROGRESS','牌局尚未结束，不能重新发牌。');
+      if (type === 'request_restart') {
+        if (room.host && room.host !== ws) this.send(room.host, {type:'restart_requested',by:info.name});
+        return;
+      }
+    }
     if (type==='start_game' || type==='game_restart') {
       if(room.host!==ws)return fail('HOST_ONLY','只有房主可以开始。');
       if(type==='start_game' && room.phase==='playing')return fail('GAME_STARTED','牌局已开始。');
-      if(type==='game_restart' && !finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束，不能重新发牌。');
       if(room.players.size!==3)return fail('PLAYERS_REQUIRED','需要三位玩家入座。');
       if([...room.players].some(([w,p])=>!online(w,p)))return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
       if (type === 'start_game') {
@@ -499,17 +508,17 @@ class Tables {
       this.startMatch(room);
       return this.broadcastState(room, 'game_started');
     }
-    if(type==='request_restart'){
-      if(room.host && room.host!==ws)this.send(room.host,{type:'restart_requested',by:info.name});
-      return;
-    }
     if(type==='return_to_room'){
-      if(room.phase==='playing' && !finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束。');
+      if(room.phase!=='playing')return; // A second return must not clear fresh ready confirmations.
+      if(!finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束。');
       room.phase='lobby';room.readyPlayers.clear();return this.broadcast(room);
     }
     if(type==='game_move'){
       if(room.phase!=='playing' || !room.state)return fail('game_not_playing','牌局尚未开始。');
       if(this.paused(room))return fail('GAME_PAUSED','牌局已暂停，请等待三位玩家入座并在线。');
+      // The standalone rules library accepts an empty bid for legacy simulations.
+      // A table always needs an explicit action from its occupant.
+      if (!Object.keys(data).length) return fail('g_invalid_action','请明确选择叫牌、出牌或跳过。');
       // Finished tables remain readable, but cannot start another round with
       // a vacancy or a disconnected player, even via a pending extension vote.
       if (data.action === 'continue_vote' && finished(room)) {
