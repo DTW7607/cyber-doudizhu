@@ -310,8 +310,6 @@ tool('make_move', 'Send a game move object (see get_rules). Optional expectSeq (
   return Object.assign({}, r, { seq: S.seq, isMyTurn: a.isMyTurn, gameOver: a.over });
 });
 
-// ---------- drawguess: see and draw the canvas ----------
-const canvasStrokes = () => { const st = S.state; return (st && (st.strokes || (st.myTask && st.myTask.strokes))) || []; };
 tool('restart', 'Host: restart the game after it ends; non-host: ask the host to restart. 重新开始。', {}, async () => {
   needRoom();
   const isHost = snapshot(false).isHost;

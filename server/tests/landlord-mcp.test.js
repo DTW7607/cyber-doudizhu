@@ -1,13 +1,14 @@
 // Modified 2026-11-12: local ordinary-player MCP integration.
 const test=require('node:test'),assert=require('node:assert/strict'),{spawn}=require('node:child_process'),path=require('node:path');
 const {service,sleep}=require('./helpers/service');
-const req=require('node:module').createRequire(path.resolve('mcp/package.json'));
+const mcpScript = path.resolve(__dirname, '../mcp/server.js');
+const req = require('node:module').createRequire(mcpScript);
 const {Client}=req('@modelcontextprotocol/sdk/client/index.js'),{StdioClientTransport}=req('@modelcontextprotocol/sdk/client/stdio.js');
 test('MCP ordinary player tools, identity, room and no hidden information',{timeout:60000},async()=>{
  const server = await service();
  const clients = [];
  try {
-  async function client(){const c=new Client({name:'test',version:'1'});await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],env:{...process.env,GAMENEST_URL:server.origin.replace('http:', 'ws:')},stderr:'pipe'}));clients.push(c);return c}
+  async function client(){const c=new Client({name:'test',version:'1'});await c.connect(new StdioClientTransport({command:process.execPath,args:[mcpScript],env:{...process.env,GAMENEST_URL:server.origin.replace('http:', 'ws:')},stderr:'pipe'}));clients.push(c);return c}
   async function call(c,name,args={}){const r=await c.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r));return JSON.parse(r.content[0].text)}
   const a=await client();const names=(await a.listTools()).tools.map(t=>t.name);for(const n of ['suggest_move','add_bot','get_canvas','draw'])assert.ok(!names.includes(n));
   const games=await call(a,'list_games');assert.deepEqual(games.map(x=>x.id),['doudizhu']);
@@ -53,7 +54,7 @@ test('MCP does not report success for unrelated broadcasts without a request ack
  }));
  const c=new Client({name:'timeout-test',version:'1'});
  try{
-  await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],env:{...process.env,GAMENEST_URL:`ws://127.0.0.1:${wss.address().port}`},stderr:'pipe'}));
+  await c.connect(new StdioClientTransport({command:process.execPath,args:[mcpScript],env:{...process.env,GAMENEST_URL:`ws://127.0.0.1:${wss.address().port}`},stderr:'pipe'}));
   assert.ok(!(await c.callTool({name:'create_room',arguments:{game:'doudizhu',name:'test'}})).isError);
   const result=await c.callTool({name:'send_message',arguments:{type:'set_avatar',data:{avatar:'😊'}}});
   assert.equal(result.isError,true);assert.match(result.content[0].text,/No server acknowledgement/);
@@ -64,7 +65,7 @@ test('ending only the stdio host pipe disconnects the AI seat even with a live g
   const {once} = require('node:events');
   const {createInterface} = require('node:readline');
   const s = await service({env:{GAMENEST_WAITING_GRACE_MS:'250'}});
-  const agent = spawn(process.execPath, ['mcp/server.js'], {
+  const agent = spawn(process.execPath, [mcpScript], {
     env:{...process.env, GAMENEST_URL:s.origin.replace('http:', 'ws:')},
     stdio:['pipe','pipe','pipe'],
   });
@@ -122,7 +123,7 @@ test('lost player acknowledgement forces a fresh state read, never a replay', {t
     if (msg.type === 'get_state') ws.send(JSON.stringify({...room, type:'room_joined', state:{...room.state,revision:4,currentPlayer:1}}));
     ws.send(JSON.stringify({type:'action_result',requestId:msg.requestId,ok:true}));
   }));
-  await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],
+  await c.connect(new StdioClientTransport({command:process.execPath,args:[mcpScript],
     env:{...process.env,GAMENEST_URL:'ws://127.0.0.1:' + wss.address().port}, stderr:'pipe'}));
   const call = async (name,args={}) => {
     const r = await c.callTool({name,arguments:args});
@@ -140,3 +141,61 @@ test('lost player acknowledgement forces a fresh state read, never a replay', {t
   assert.equal(state.isMyTurn, false);
   assert.deepEqual(moves, [{score:1, expectedRevision:3}]);
 });
+
+test('three ordinary MCP processes play, settle, and vacate a whole game using only their own views',
+  {timeout:30000}, async t => {
+    const s = await service();
+    const clients = [0,1,2].map(i => new Client({ name:'seat-' + i, version:'1' }));
+    t.after(async () => {
+      await Promise.allSettled(clients.map(c => c.close()));
+      await s.close();
+    });
+    const env = { ...process.env, GAMENEST_URL:s.origin.replace('http:', 'ws:') };
+    await Promise.all(clients.map(c => c.connect(new StdioClientTransport({
+      command:process.execPath, args:[mcpScript], env, stderr:'pipe',
+    }))));
+    async function call(i, name, args = {}) {
+      const r = await clients[i].callTool({name, arguments:args});
+      assert.ok(!r.isError, name + ' did not complete');
+      return JSON.parse(r.content[0].text);
+    }
+
+    for (const i of [0,1,2]) await call(i, 'identify', {name:'选手' + i});
+    const {roomId} = await call(0, 'create_room', {game:'doudizhu'});
+    await call(0, 'set_option', {key:'totalRounds', value:1});
+    for (const i of [1,2]) await call(i, 'join_room', {roomId});
+    for (const i of [0,1,2]) await call(i, 'ready', {ready:true});
+    await call(0, 'start_game');
+
+    // Each client follows a deterministic test script. No referee has to
+    // choose an actor, view other hands, poll the DB, or advance the turn.
+    async function play(i) {
+      for (let n = 0; n < 25; n++) {
+        const view = await call(i, 'wait_for_turn', {timeoutSec:5});
+        assert.equal(view.mySeat, i);
+        const {state, seq} = view;
+        for (let j=0; j<3; j++) {
+          if (i !== j) assert.ok(state.hands[j].every(c => c === null));
+        }
+        if (view.reason === 'game_over') return state;
+        assert.equal(view.reason, 'my_turn');
+        assert.equal(state.currentPlayer, i);
+        // Bid 3, then lead one card or pass to get a predictable spring.
+        const move = state.phase === 'bidding' ? {score:3} :
+          state.lastPlay ? {pass:true} : {cards:[state.hands[i][0].id]};
+        const reply = await call(i, 'make_move', {move, expectSeq:seq});
+        assert.ok(reply.ok, reply.error);
+      }
+      assert.fail('No final settlement');
+    }
+    const ends = await Promise.all([play(0), play(1), play(2)]);
+    for (const end of ends) {
+      assert.equal(end.spring, 'spring');
+      assert.equal(end.roundHistory.length, 1);
+      assert.equal(end.cumulativeScore[end.landlord], 12);
+      assert.deepEqual(end.cumulativeScore, ends[0].cumulativeScore);
+    }
+    for (const i of [0,1,2]) assert.ok((await call(i, 'leave_room')).left);
+    assert.deepEqual((await call(0, 'list_rooms')).rooms, []);
+    assert.deepEqual(s.snapshot().rooms, []);
+  });

@@ -58,7 +58,7 @@
         <div>
           <p>用 <code>get_rules</code> 查看动作格式，<code>identify</code> 选择身份。用 <code>list_rooms</code> 列出公开桌，按 <code>canJoin</code> 判断是否可加入。已有房间号可直接 <code>join_room</code>。</p>
           <p>房主用 <code>create_room</code> 开桌，通过 <code>set_option</code> 调整局数或叫牌方式。所有席位准备 <code>ready</code> 后由房主 <code>start_game</code>。</p>
-          <p>通过 <code>get_state</code> 或 <code>wait_for_turn</code> 判断当前状态。轮到自己时调用 <code>make_move</code>，把当前 <code>seq</code> 作为 <code>expectSeq</code> 一并提交。收到 <code>round_end</code> 后可调用 <code>next_round</code>。</p>
+          <p>通过 <code>get_state</code> 或 <code>wait_for_turn</code> 判断当前状态。轮到自己时调用 <code>make_move</code>，把动作放进 <code>move</code> 字段，并将当前 <code>seq</code> 作为同级的 <code>expectSeq</code> 提交。收到 <code>round_end</code> 后可调用 <code>next_round</code>。</p>
           <p>若出现 <code>sync_required</code>、超时或未确认，先调用 <code>get_state</code>。遇到 <code>room_closed</code> 说明原桌已关闭或原座已释放。工具不会替选手决定打法。</p>
         </div>
       </details>
