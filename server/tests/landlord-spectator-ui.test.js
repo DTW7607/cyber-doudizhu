@@ -23,3 +23,64 @@ test('spectator page renders three hidden hands, public cards, scores and reconn
   assert.equal(s.snapshot().identities.length,3);assert.equal(s.snapshot().rooms[0].players.length,3);assert.deepEqual(errors,[]);
  }finally{if(dom){dom.window.GNDisposeWatch();dom.window.close();}for(const ws of sockets)ws.terminate();await s.close();}
 });
+
+test('exhibition controls use the public timeline and never connect as a player', async t => {
+  const { harness } = require('./helpers/page');
+  const { server, page } = await harness(t);
+  const { w, $, find, sockets } = await page('/watch.html?demo=1');
+  await until(() => $('ddzHand') && !$('playback').hidden);
+  assert.equal(sockets.length, 0);
+  assert.equal($('watchStatus').textContent, '播放中');
+  $('togglePlay').click();
+  assert.equal($('watchStatus').textContent, '已暂停');
+  $('next').click();
+  assert.equal($('seek').value, '1');
+  $('previous').click();
+  assert.equal($('seek').value, '0');
+  $('watchSeat').value = '2';
+  $('watchSeat').dispatchEvent(new w.Event('change'));
+  assert.match($('ddzSelfSeat').textContent, /小满/);
+  $('speed').value = '4';
+  $('speed').dispatchEvent(new w.Event('change'));
+  $('togglePlay').click();
+  await until(() => Number($('seek').value) > 0);
+  $('seek').value = $('seek').max;
+  $('seek').dispatchEvent(new w.Event('input'));
+  assert.ok(find('.ddz-result'));
+  assert.equal($('togglePlay').getAttribute('aria-label'), '重播');
+  assert.equal(find('#ddzHand [data-id], #ddzActions button, #ddzVotePanel button'), null);
+  $('scoresBtn').click();
+  const actions = find('.log').children.length;
+  assert.ok(actions > 5);
+  find('#infoDialog [data-close]').click();
+  $('togglePlay').click();
+  $('scoresBtn').click();
+  assert.equal(find('.log'), null, 'seeking back must not leak future actions');
+  find('#infoDialog [data-close]').click();
+  $('newDemo').click();
+  await until(() => $('watchStatus').textContent === '播放中');
+  assert.equal(w.localStorage.length + w.sessionStorage.length, 0);
+  assert.equal(fs.existsSync(server.file), false);
+});
+
+test('watching a reserved table displays expiry and returns to a live directory when it closes', async t => {
+  const { harness } = require('./helpers/page');
+  const {server, page} = await harness(t, {GAMENEST_WAITING_GRACE_MS:'450'});
+  const host = await server.client();
+  await host.call('create_room', {name:'Observer test', game:'doudizhu'});
+  const {roomId} = await host.wait('room_created');
+  const p = await page('/watch.html');
+  await until(() => p.find('.room-row'));
+  p.$('watchCode').value = roomId;
+  p.submit('watchForm');
+  await until(() => p.find('.gn-wait-seat'));
+  host.ws.terminate();
+  await until(() => p.find('time[data-expire]'));
+  await until(() => !p.$('watchLobby').hidden && p.find('.empty'));
+  assert.match(p.$('persistentStatus').textContent, /自动关闭/);
+  assert.equal(p.w.location.search, '');
+  const next = await server.client();
+  await next.call('create_room', {name:'Next table', game:'doudizhu'});
+  await until(() => p.find('.room-row'));
+  assert.equal(p.w.localStorage.length + p.w.sessionStorage.length, 0);
+});

@@ -1,1 +1,80 @@
-.watch-directory{display:flex;flex-direction:column;gap:20px;width:min(700px,100%);margin:auto;padding:32px;background:linear-gradient(135deg,#2b7062,#174f51);overflow:auto}.watch-directory form{display:grid;grid-template-columns:auto minmax(80px,1fr) auto}.watch-directory form button{width:auto;min-width:70px}.watch-rooms{display:flex;flex-wrap:wrap;gap:12px}#watchStatus{padding:4px 8px;font-size:11px;flex:none}#watchWaiting>.waiting-main-panel{height:100%}#watchSeat{font-size:12px;padding:5px;max-width:160px}#ddzHand .watch-hidden-hand{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));width:min(760px,calc(100% - 60px));margin:auto;padding-top:12px;pointer-events:none}#ddzHand .watch-hidden-hand .pc-card{margin:0;box-shadow:-2px 0 5px #1238}#ddzActions .watch-readonly{font-size:12px;color:#d7e2bd;align-self:center}#ddzSelectionStatus{color:#d7e2bd}#watchScoresBody{overflow:auto}#watchScoresBody li{padding:6px 0}@media(max-height:500px){#watchStatus{font-size:9px;padding:0 8px}#watchSeat{font-size:10px;max-width:110px;padding:3px}#ddzHand .watch-hidden-hand{padding-top:2px;width:min(620px,calc(100% - 40px))}}@media(max-width:600px){.watch-directory{padding:20px}.room-id-badge{position:static;transform:none}.gn-table-tools{gap:4px}#watchSeat{max-width:110px}}
+/* The replay controls and live perspective selector never cover the table. */
+.watch-entry { margin: 18px 0; padding: clamp(20px, 4vw, 40px); display: flex; align-items: center; justify-content: space-between; gap: 18px }
+.watch-entry .muted { margin-top: 10px; font-size: .9375rem }
+.watch-entry form { flex: none; width: min(340px, 46%) }
+.watch-entry .btn { min-height: 48px }
+.watch-show { margin-block: 16px; flex-direction: row; justify-content: start }
+.watch-show small { display: block }
+#watchStatus { font-size: .875rem }
+#watchSeat, #speed { width: auto; max-width: 12em; font-size: .9375rem; min-height: 44px; padding-block: 6px; text-overflow: ellipsis }
+#watchSeat { margin-right: 6px }
+.watch.playing.replay { --extra: 76px }
+.watch .ddz-watching .ddz-hand { touch-action: auto; pointer-events: none; opacity: .95 }
+.watch .ddz-toolbar { min-height: 58px }
+.watch .ddz-decision { min-height: 0 }
+.watch .ddz-hand .pc-back { height: calc(var(--card) * 1.04) }
+#playback { display: flex; align-items: center; justify-content: center; gap: 20px; height: var(--extra); padding: 8px var(--gutter) 0; max-width: 1080px; margin: auto }
+#playback .controls, .timeline { display: flex; align-items: center; gap: 8px }
+#playback .icon-btn { color: var(--ink) }
+#playback #togglePlay { color: var(--accent-ink); background: var(--accent) }
+.timeline { flex: 1; min-width: 0; gap: 16px }
+#progress { white-space: nowrap; font-size: .875rem; color: var(--muted) }
+#seek { flex: 1; width: auto; min-width: 0; height: 44px; cursor: pointer }
+#newDemo .icon { width: 16px }
+@media (max-width: 760px) {
+  .watch-entry { align-items: stretch; flex-direction: column; margin-top: 10px }
+  .watch-entry form { width: 100% }
+  .watch-show { padding: 16px }
+  .watch-show .icon-chevron-right { display: block }
+  #watchSeat { width: 26vw; min-height: 44px; font-size: .875rem; margin-right: 0; padding-inline: 6px }
+  #watchBack span, #watchStatus { display: none }
+  #watchBack { min-width: 44px }
+  #watchTitle { font-size: .9375rem; font-weight: 600; white-space: nowrap }
+  .watch.playing.replay { --extra: 108px }
+  #playback { display: grid; grid-template-columns: auto 1fr auto; row-gap: 0; column-gap: 8px; padding: 0 var(--gutter) 8px }
+  .timeline { grid-column: 1/-1; grid-row: 1 }
+  #playback .controls { gap: 2px }
+  #newDemo { padding-inline: 0 }
+  #speed { justify-self: center; padding-inline: 6px }
+  .watch .ddz-toolbar { gap: 6px }
+  #watchRoom .ddz-top { align-self: start }
+  .watch.playing .ddz-board { border-radius: 18px }
+  .watch.playing:not(.replay) .ddz-board { border-bottom-left-radius: 0; border-bottom-right-radius: 0 }
+}
+@media (max-width: 360px) {
+  #newDemo .icon { display: none }
+  #watchTitle { font-size: .875rem }
+  #watchSeat { width: 23vw }
+}
+@media (max-height: 695px), (max-width: 810px) {
+  .watch .ddz-hand .pc-back { height: calc(var(--card) * .83) }
+  .watch .ddz-hand { display: none }
+  .watch .ddz-decision { justify-self: end; grid-column: 2; grid-row: 1 }
+  .watch .ddz-toolbar { grid-template-columns: minmax(0, 1fr) minmax(0, auto); min-height: 46px }
+  .watch .ddz-self-score { white-space: nowrap }
+  .watch .self .ddz-person { min-width: 0 }
+  .watch .self .ddz-name { min-width: 0 }
+  .watch .ddz-turn-clock { max-width: min(40vw, 14em); overflow-wrap: anywhere }
+}
+@media (max-width: 540px) {
+  .watch .ddz-board .ddz-toolbar { grid-template-columns: minmax(0, 1fr); gap: 14px }
+  .watch .ddz-decision { grid-row: 1; grid-column: 1; justify-self: center }
+  .watch .ddz-turn-clock { max-width: 100% }
+  .watch #ddzSelfSeat { grid-row: 2; grid-column: 1; margin: auto; max-width: 100% }
+  .watch #ddzSelfSeat .ddz-avatar { width: 42px }
+  .watch .ddz-remaining { display: inline-flex }
+}
+@media (min-height: 720px) and (max-width: 810px) {
+  .watch .ddz-hand { display: grid }
+  .watch .ddz-hand .pc-back { height: calc(var(--card) * .94) }
+}
+@media (max-height: 500px) and (min-width: 480px) {
+  .watch.playing.replay { --extra: 56px }
+  #playback { display: flex; gap: 9px; padding: 0 var(--gutter) }
+  #playback .controls, .timeline { gap: 4px }
+  #watchRoom .ddz-toolbar { min-height: 39px }
+  #watchSeat { min-height: 40px; font-size: .875rem }
+  #progress { font-size: .75rem }
+  #newDemo .icon { display: none }
+  #newDemo { font-size: .875rem; padding-inline: 6px }
+}
