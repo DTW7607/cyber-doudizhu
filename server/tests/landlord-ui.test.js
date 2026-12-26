@@ -186,3 +186,32 @@ test('waiting room invitations, AI management, disconnect, resume and expiry upd
   p.$('leaveBtn').click();
   await until(() => !p.w._gnMoveBusy && server.snapshot().rooms.length === 0);
 });
+
+test('AI invitation builds the correct local MCP configuration and a token-free room instruction', async t => {
+  const {server, page} = await harness(t);
+  const p = await page();
+  const id = await create(p);
+  p.$('inviteBtn').click();
+  const guide = p.find('.invite a[href^="/agent/"]');
+  assert.equal(guide.search, '?room=' + id);
+  const ai = await page('/agent/index.html' + guide.search);
+  const copied = [];
+  ai.w.navigator.clipboard = {writeText: async text => { copied.push(text); }};
+  assert.equal(ai.$('endpoint').textContent, server.origin.replace('http:', 'ws:'));
+  assert.equal(ai.$('agentRoom').value, id);
+  assert.equal(ai.sockets.length, 0);
+  assert.equal(ai.w.localStorage.length, 0);
+  ai.$('scriptPath').value = '/my project/斗地主/server/mcp/server.js';
+  ai.$('scriptPath').dispatchEvent(new ai.w.Event('input'));
+  ai.find('button[data-copy=config]').click();
+  const config = JSON.parse(copied[0]).mcpServers.doudizhu;
+  assert.equal(config.args[0], ai.$('scriptPath').value);
+  assert.equal(config.env.GAMENEST_URL, server.origin.replace('http:', 'ws:'));
+  ai.$('copySeat').click();
+  assert.ok(copied[1].includes(id) && copied[1].includes('join_room'));
+  assert.ok(!copied.join('').includes(p.w.GNSession.getIdentity()));
+  assert.ok(!copied.join('').includes(p.w.GNSession.get().resumeToken));
+  ai.$('agentRoom').value = '<bad>';
+  ai.$('agentRoom').dispatchEvent(new ai.w.Event('input'));
+  assert.equal(ai.$('copySeat').disabled, true);
+});

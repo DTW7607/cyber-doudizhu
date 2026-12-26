@@ -325,7 +325,10 @@
       <p class="code">${escape(id)}</p><p class="note" id="copyState" role="status">扫码或输入房间号，加入同一张牌桌。</p>
       <div class="row"><button class="btn neutral" id="copyCode">复制房间号</button>
       <button class="btn primary" id="shareLinkBtn">${icon('link')}${navigator.share ? '分享邀请' : '复制链接'}</button></div>
-      <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
+      <div class="row">
+        <a class="btn plain" href="/agent/?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('code-xml')}AI 接入</a>
+        <a class="btn plain" href="/watch.html?room=${encodeURIComponent(id)}" target="_blank" rel="noopener">${icon('eye')}打开观战页</a>
+      </div>
     </div>`);
     $('copyCode').onclick = () => ui.copy(id, $('copyState'));
     $('shareLinkBtn').onclick = async () => {
