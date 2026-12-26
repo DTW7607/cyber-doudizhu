@@ -28,6 +28,7 @@ test('entry points use local assets, distinct DOM ids and the same orientation-i
   const css = read('ddz-shell.css') + read('table.css');
   assert.match(css, /prefers-color-scheme: dark/);
   assert.match(css, /prefers-reduced-motion: reduce/);
+  assert.match(css, /prefers-reduced-transparency: reduce/);
   assert.match(css, /prefers-contrast: more/);
   assert.match(css, /safe-area-inset/);
   assert.match(css, /:focus-visible/);

@@ -81,3 +81,15 @@
   #newDemo .icon { display: none }
   #newDemo { font-size: .875rem; padding-inline: 6px }
 }
+@container app (width < 19rem) {
+  #watchSeat { width: auto; max-width: min(52vw, 9em) }
+  .watch .ddz-board .ddz-toolbar { grid-template-columns: minmax(0, 1fr) }
+  .watch .ddz-decision { grid-area: 1 / 1; justify-self: center }
+  .watch .ddz-turn-clock { max-width: 100% }
+  .watch #ddzSelfSeat { grid-area: 2 / 1; justify-self: center; max-width: 100% }
+}
+@container app (width < 13rem) {
+  .watch.playing.replay { --extra: 160px }
+  #playback { grid-template-columns: 1fr 1fr; height: auto; gap: 4px }
+  #playback .controls { grid-area: 2 / 1 / 3 / -1; justify-content: center }
+}

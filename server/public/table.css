@@ -283,6 +283,22 @@ body.playing { --header: 68px; --edge: clamp(12px, 1.7vw, 24px); --extra: 0px }
   .ddz-vote-content { padding: 12px }
   .ddz-vote-content p { font-size: .8125rem; margin-block: 4px 8px }
 }
+/* Keep enlarged labels separate from the kitty and the voting control.
+   In this layout the table can grow vertically instead of clipping text. */
+@container app (width < 19rem) {
+  .ddz-top { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 12px }
+  .ddz-kitty { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; margin: 0 }
+  #ddzOpponents .ddz-seat, #ddzOpponents .ddz-seat:first-child {
+    grid-row: 2; flex-direction: column; text-align: center; justify-self: center; max-width: 100%;
+  }
+  #ddzOpponents .ddz-seat:first-child { grid-column: 2 }
+  #ddzOpponents .ddz-seat:not(:has(.ddz-choice)) { padding-bottom: 0 }
+  .ddz-choice { position: static }
+  .ddz-seat.self, .self .ddz-person { flex-wrap: wrap }
+  .ddz-person { max-width: 100% }
+  .ddz-role { white-space: normal; overflow-wrap: anywhere }
+  .ddz-vote-content { width: min(12rem, 100vw - 36px); max-height: 65dvh; overflow: auto }
+}
 @media (prefers-contrast: more) {
   .ddz-board { --soft: #fff; --gold: #ffe680; background: #003d33 }
   .pc-card { outline: 1px solid #191919 }
