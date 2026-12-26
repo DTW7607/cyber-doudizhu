@@ -22,6 +22,9 @@ test('配置拒绝重名、路径越界和无效局数', () => {
   assert.throws(() => validate({ ...base, players: ['甲/乙', '乙', '丙'] }), /选手名/);
   assert.throws(() => validate({ ...base, totalRounds: 31 }), /1–30/);
   assert.throws(() => validate({ ...base, summaryEvery: 0 }), /正整数/);
+  for (const roomId of ['', '../private', false, 1234]) {
+    assert.throws(() => validate({ ...base, roomId }), /roomId/);
+  }
 });
 
 test('三席 MCP 预检、首次接入、同桌操作、会话隔离及退出', { timeout: 45000 }, async () => {
@@ -149,4 +152,52 @@ test('裁判连接意外消失时，三个 MCP 均退出且不再占用大厅', 
   // A socket stops advertising online during CLOSING, before its close event.
   await spectator.wait('player_left', m => m.players.every(p => p.disconnectedAt > 0));
   assert.ok(game.snapshot().rooms[0].players.every(p => p.disconnectedAt > 0));
+});
+
+for (const isPrivate of [false, true]) test(`指定${isPrivate ? '隐藏' : '公开'}空桌时三席都加入同一房号，准备后直接发牌`, { timeout: 30000 }, async t => {
+  const { service } = await import('../../server/tests/helpers/service.js');
+  const game = await service();
+  const root = game.dir;
+  let match;
+  t.after(async () => { try { await match?.stop(); } finally { await game.close(); } });
+  await fs.copyFile(path.join(ROOT, '游戏要求模板.md'), path.join(root, '游戏要求模板.md'));
+  const viewer = await game.client();
+  await viewer.call('create_room', { game:'doudizhu', options:{isPrivate} });
+  const {roomId} = await viewer.wait('room_created');
+  const config = { ...base, serverUrl:game.origin.replace('http:', 'ws:'), totalRounds:3, roomId:roomId.toLowerCase() };
+  match = await launch(config, {root});
+  assert.equal(match.manifest.roomId, roomId);
+  assert.deepEqual(game.snapshot().identities, []);
+  assert.equal(game.snapshot().rooms.length, 1);
+  assert.equal(game.snapshot().rooms[0].players.length, 0);
+  const call = (player, name, args) => invoke(player.endpoint, name, args).then(unwrap);
+  for (const [index, player] of match.manifest.players.entries()) {
+    const instructions = await fs.readFile(player.instructions, 'utf8');
+    assert.ok(instructions.includes(roomId) && instructions.includes('join_room'));
+    assert.ok(!instructions.includes('你负责创建牌桌'));
+    await call(player, 'identify', {name:player.name});
+    const seat = await call(player, 'join_room', {roomId});
+    assert.equal(seat.roomId, roomId);
+    assert.ok(seat.autoStart);
+    assert.equal(seat.mySeat, index);
+    await call(player, 'ready', {ready:true});
+  }
+  const start = await viewer.wait('game_started');
+  assert.ok(start.spectator && start.state.hands.every(h => h.every(c => c === null)));
+  assert.equal(game.snapshot().rooms.length, 1);
+  for (const player of match.manifest.players) await call(player, 'leave_room', {});
+  await viewer.wait('room_dissolved');
+  assert.deepEqual(game.snapshot().rooms, []);
+});
+
+test('指定失效房号时预检失败且不创建其他牌桌', { timeout:30000 }, async t => {
+  const { service } = await import('../../server/tests/helpers/service.js');
+  const game = await service();
+  t.after(() => game.close());
+  const root = game.dir;
+  await fs.copyFile(path.join(ROOT, '游戏要求模板.md'), path.join(root, '游戏要求模板.md'));
+  await assert.rejects(() => launch({ ...base, serverUrl:game.origin.replace('http:', 'ws:'), roomId:'ABCD' }, {root}), /房间号不存在/);
+  const manifest = JSON.parse(await fs.readFile(path.join(root, 'runtime/integration/manifest.json'), 'utf8'));
+  assert.equal(manifest.status, 'stopped');
+  assert.deepEqual((await (await fetch(game.origin + '/api/rooms')).json()).rooms, []);
 });

@@ -23,6 +23,9 @@ export function validate(config) {
   if (new Set(names).size !== 3) throw new Error('选手名规范化后必须不同');
   if (!Number.isInteger(config.summaryEvery) || config.summaryEvery < 1) throw new Error('summaryEvery 必须为正整数');
   if (!Number.isInteger(config.totalRounds) || config.totalRounds < 1 || config.totalRounds > 30) throw new Error('totalRounds 必须为 1–30');
+  if (config.roomId !== undefined && (typeof config.roomId !== 'string' || !/^[a-z0-9]{1,8}$/i.test(config.roomId.trim()))) {
+    throw new Error('roomId 须为牌桌提供的房间号');
+  }
   const url = new URL(config.serverUrl);
   if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password) throw new Error('serverUrl 须为无凭据的 ws/wss URL');
   return config;
@@ -39,6 +42,7 @@ async function freePort() {
 
 export async function launch(config, { root = ROOT } = {}) {
   validate(config);
+  if (config.roomId) config = { ...config, roomId: config.roomId.trim().toUpperCase() };
   const runtime = path.join(root, 'runtime', config.matchId);
   await fs.mkdir(path.dirname(runtime), { recursive: true });
   await fs.mkdir(runtime); // 不覆盖已有比赛、身份会话或记录。
@@ -99,9 +103,11 @@ export async function launch(config, { root = ROOT } = {}) {
         name, num: config.summaryEvery, totalRounds: config.totalRounds,
         serverUrl: config.serverUrl.replace(/^ws/, 'http'), agentDir: directory,
         mcpEndpoint: endpoint, mcpCall: call,
-        role: index === 0
-          ? `你负责创建牌桌，调用 set_option 将 totalRounds 设为 ${config.totalRounds}，将房间号报告裁判。等另外两人进入并准备后开始。`
-          : '等待裁判给出房间号后加入该桌并准备，不另建房间。',
+        role: config.roomId
+          ? `观众已开好牌桌。用 join_room 加入房间 ${config.roomId}，确认房间号正确、autoStart 为 true 且 options.totalRounds 为 ${config.totalRounds}。如有不符或加入失败，报告裁判，勿另开桌。核对后调用 ready 并传入 {"ready":true}。三人都准备后自动开局，无需手动发牌。`
+          : index === 0
+            ? `你负责创建牌桌，调用 set_option 将 totalRounds 设为 ${config.totalRounds}，将房间号报告裁判。等另外两人进入并准备后开始。`
+            : '等待裁判给出房间号后加入该桌并准备，不另建房间。',
       };
       let prompt = template.replace(/\{(\w+)\}/g, (original, key) => key in replacements ? String(replacements[key]) : original);
       await fs.writeFile(path.join(directory, '接入说明.md'), prompt, { flag: 'wx' });
@@ -109,8 +115,21 @@ export async function launch(config, { root = ROOT } = {}) {
       await fs.writeFile(path.join(directory, 'mcp.json'), JSON.stringify({ mcpServers: { landlord: { url: endpoint } } }, null, 2) + '\n', { flag: 'wx' });
       manifest.players.push({ name, endpoint, pid: child.pid, directory, instructions: path.join(directory, '接入说明.md') });
     }
-    // 仅探测公共大厅，不创建身份、不取任何玩家手牌。
-    await withClient(manifest.players[0].endpoint, async client => unwrap(await client.callTool({ name: 'list_rooms', arguments: {} })));
+    // Preflight only reads the directory. Hidden tables are reachable by
+    // invitation and must never cause a fallback to creating another table.
+    const lobby = await withClient(manifest.players[0].endpoint, async client =>
+      unwrap(await client.callTool({ name: 'list_rooms', arguments: {} })));
+    if (config.roomId) {
+      const room = lobby.rooms.find(r => r.roomId === config.roomId);
+      if (room) {
+        if (room.playerCount !== 0 || !room.autoStart) throw new Error('请使用观众开好且三席均空的牌桌');
+        if (room.totalRounds !== config.totalRounds) throw new Error('totalRounds 与牌桌设置不符');
+      } else {
+        const url = new URL('/api/room-exists/' + config.roomId, config.serverUrl.replace(/^ws/, 'http'));
+        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok || !(await res.json()).exists) throw new Error('指定的房间号不存在，请确认空桌仍在等待入座');
+      }
+    }
     manifest.status = 'ready';
     await save();
     await fs.writeFile(path.join(runtime, '比赛计分.csv'), '\uFEFF比赛局序,牌桌,牌桌局号,' + config.players.map(n => n + '本局得分').join(',') + ',' + config.players.map(n => n + '累计总分').join(',') + ',结算确认\n', { flag: 'wx' });
