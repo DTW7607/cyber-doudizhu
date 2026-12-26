@@ -191,3 +191,30 @@ test('unclean crash timestamps are checkpointed once, and all-offline playing ta
   recovered.sweep(at + 600_000);
   assert.equal(recovered.store.writes, writes + 1);
 });
+
+test('simultaneous heartbeat losses publish one consistent deadline for every offline seat', t => {
+  const { host, room, join, connect, tables } = fixture(t);
+  const players = [host, join('B'), join('C')];
+  for (const player of players) player.call('player_ready', {ready:true});
+  host.call('start_game');
+  const watcher = connect();
+  watcher.call('watch_room', {roomId:room.id});
+  for (const player of players) player.readyState = 3;
+  tables.disconnect(host);
+  const message = watcher.last('player_left');
+  assert.ok(message.paused);
+  const times = new Set();
+  for (const seat of message.players) {
+    assert.equal(seat.online, false);
+    assert.equal(seat.expiresAt - seat.disconnectedAt, 180000);
+    times.add(seat.disconnectedAt);
+  }
+  assert.equal(times.size, 1);
+  const writes = tables.store.writes;
+  for (const player of players) tables.disconnect(player);
+  assert.equal(tables.store.writes, writes);
+  assert.equal(watcher.inbox.filter(m => m.type === 'player_left').length, 1);
+  tables.sweep(message.players[0].expiresAt);
+  assert.equal(tables.rooms.size, 0);
+  assert.equal(watcher.last('room_dissolved').reason, 'expired');
+});

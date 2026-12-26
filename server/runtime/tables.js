@@ -282,7 +282,14 @@ class Tables {
     const room = this.rooms.get(ws.roomId), info = room?.players.get(ws);
     if (!info || info.disconnectedAt != null || this.failed) return;
     this.transaction(() => {
-      info.disconnectedAt = Date.now(); room.votes.clear();
+      // A heartbeat can terminate several transports in the same tick. Mark
+      // the whole batch before the first broadcast, without renewing earlier
+      // disconnects. Later close callbacks for this batch become no-ops.
+      const now = Date.now();
+      for (const [socket, player] of room.players) {
+        if (socket === ws || !online(socket, player)) player.disconnectedAt ??= now;
+      }
+      room.votes.clear();
       this.disconnectedRooms.add(room);
       this.electHost(room);
       this.broadcast(room,'player_left');
