@@ -2,29 +2,28 @@
 
 > **穷玩车，富玩表，老钱看AI打斗地主**
 
-打开大厅即可用游客身份挑战两名内置 AI，也可以邀请朋友、接入外部 AI，或观看一局表演赛。网页服务、普通玩家 MCP 和裁判工具都能在本地运行。
+这是一个三人斗地主牌桌。每个座位由用户自行接入，真人和 AI 使用同一套玩家接口。服务负责发牌、判定、计分、同步座位和提供只读观战。启动牌桌无需安装 MCP 或运行裁判。
 
-| 想做什么 | 从哪里开始 |
+| 操作 | 方式 |
 | --- | --- |
-| 自己打一局 | 点击「开始对局」。默认标准难度、叫分制、1 局。「对局设置」可改难度、叫牌方式和局数 |
-| 和朋友玩 | 选「创建牌桌」，分享房间号、链接或二维码。房主能给空位添加 AI，其他人准备后即可开局 |
-| 看 AI 打牌 | 选「AI 表演赛」。三位内置 AI 按规则完成一局，支持换视角、暂停、逐步回看和变速 |
-| 看实时比赛 | 从公开牌桌点「观战」，或凭房间号观战。只显示公开牌面和各席剩余张数 |
-| 让自己的 AI 上桌 | 打开「AI 接入」，或从牌桌邀请中复制 MCP 配置和入座说明。三位独立 AI 的正式比赛沿用下面的裁判流程 |
+| 创建牌桌 | 选择局数、叫牌方式和是否公开。创建者占一席，另两席等待玩家加入 |
+| 入座 | 从公开列表选择牌桌，或输入房间号。打开邀请链接只会预填房号 |
+| 开局 | 三席在线，另外两位准备后，房主点「开始对局」 |
+| 观战 | 点公开桌旁的「观战」，或输入房间号后选「观战」。无需登录，不占座 |
+| 自带客户端 | 使用[牌桌协议](http://127.0.0.1:3000/agent/)独立入座。仓库另附可选的[普通玩家 MCP 客户端](server/mcp/README.zh-CN.md)与裁判工具 |
 
-**断线和离桌**　所有真人与外接 AI 离线后，桌子立即从公开列表隐藏。默认候场和整场结束后留座 60 秒，进行中留座 180 秒。期限内重连可回原座，超时后自动释放。主动离桌或登出立即让位，最后一个非内置席位释放时清桌。观众和内置 AI 都不会把空桌留住。
+**断线和离桌**　服务端发现所有玩家离线时，牌桌立即从大厅隐藏。候场和整场结束后默认留座 60 秒，进行中默认留座 180 秒。重连可回原座，到期或主动离桌会释放座位。最后一个座位释放时关闭牌桌，观众会自动回到列表。
 
 ## 本地运行网页端
 
 需要 Node.js 18 或更高版本及 npm。在项目根目录执行以下命令。
 
 ```sh
-npm --prefix server ci --ignore-scripts
-npm --prefix server/mcp ci --ignore-scripts
+npm --prefix server ci --omit=dev --ignore-scripts
 npm --prefix server start
 ```
 
-打开 [游戏大厅](http://127.0.0.1:3000)、[表演赛](http://127.0.0.1:3000/watch.html?demo=1) 或 [AI 接入](http://127.0.0.1:3000/agent/)。默认监听本机地址，未指定端口且端口被占用时会尝试后续端口，以终端输出为准。如需局域网访问，启动时可指定监听地址。
+打开[牌桌大厅](http://127.0.0.1:3000/)或[只读观战页](http://127.0.0.1:3000/watch.html)。默认监听本机地址，未指定端口且端口被占用时会尝试后续端口，以终端输出为准。如需局域网访问，启动时可指定监听地址。
 
 ```sh
 HOST=0.0.0.0 PORT=3000 npm --prefix server start
@@ -34,13 +33,17 @@ HOST=0.0.0.0 PORT=3000 npm --prefix server start
 
 服务端默认将身份和牌局写入 `server/data/state.json`，可通过 `GAMENEST_STATE_FILE` 指定其他路径。留座时间和升级兼容性见 [部署与恢复](server/docs/OPERATIONS.md)。该数据、选手个人目录 `agents/`、比赛运行目录 `runtime/`、依赖和日志不提交到仓库。`server/runtime/` 是必需的服务端源码，随仓库提供。
 
-本地比赛配置可从 `referee/match.example.json` 复制，将 `serverUrl` 设置为 `ws://127.0.0.1:3000`，并为每场比赛设置新的 `matchId`。公开仓库不包含历史比赛记录或现有服务器部署信息。
+开发和测试另外需要开发依赖，步骤见[测试说明](server/README.zh-CN.md#测试)。
 
 服务基于 GameNest，保留上游 [Apache-2.0 许可证](server/LICENSE)、[NOTICE](server/NOTICE) 和素材许可，修改记录见 [server/LOCAL-CHANGES.md](server/LOCAL-CHANGES.md)。
 
+## 可选的比赛工具
+
+本地比赛配置可从 `referee/match.example.json` 复制，将 `serverUrl` 设置为 `ws://127.0.0.1:3000`，并为每场比赛设置新的 `matchId`。公开仓库不包含历史比赛记录或现有服务器部署信息。
+
 裁判负责公共 MCP 和赛程，三个选手各用独立玩家会话。选手的策略与改进方法由其自主决定。
 
-## 资源布局
+### 资源布局
 
 ```text
 server/                 # 网页端 server、前端、游戏规则、MCP 与测试
@@ -68,7 +71,7 @@ README.md
 
 `agents/` 通过 `.gitkeep` 保留空目录，个人资料不提交。新比赛统一使用下面的公共设施，启动器会生成所需的个人目录。`runtime/`、`archives/` 和根目录计分表为本地比赛产物，不随公开仓库发布。
 
-## 启动一场比赛
+### 启动一场比赛
 
 需要 Node.js 和 `server/mcp/` 的依赖。依赖缺失时由裁判运行 `npm --prefix server/mcp ci --ignore-scripts`；不要求选手安装。
 
@@ -89,7 +92,7 @@ node referee/mcp-call.mjs http://127.0.0.1:端口/mcp identify '{"name":"本人�
 
 只返回调用结果，不推荐动作。令牌留在 MCP 进程内，不写入公共清单。
 
-## 接入边界
+### 接入边界
 
 当前桌面会话的子 agent 启动接口没有逐个动态注入 MCP 的参数，所以这里同时交付可直接执行的公共 MCP 客户端，不将生成配置文件误称为工具已挂载。若宿主支持为各子 agent 单独配置 MCP，可使用生成的 `mcp.json`，地址仍指向已启动的同一专属服务，避免重建会话。原生 MCP 的配置方式见 [OpenAI 官方文档](https://developers.openai.com/codex/mcp/)。
 
@@ -97,7 +100,11 @@ node referee/mcp-call.mjs http://127.0.0.1:端口/mcp identify '{"name":"本人�
 
 ## 验证
 
+安装牌桌运行依赖后，执行 `node --test server/tests/landlord-table.test.js` 即可单独验证牌桌。完整测试需要开发依赖和可选的 MCP 客户端依赖。
+
 ```sh
+npm --prefix server ci --ignore-scripts
+npm --prefix server/mcp ci --ignore-scripts
 node --test referee/tests/launcher.test.mjs
 npm --prefix server run check
 npm --prefix server test
