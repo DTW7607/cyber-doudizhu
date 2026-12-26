@@ -143,7 +143,9 @@ test('lost player acknowledgement forces a fresh state read, never a replay', {t
   assert.deepEqual(moves, [{score:1, expectedRevision:3}]);
 });
 
-test('three ordinary MCP processes play, settle, and vacate a whole game using only their own views',
+for (const observed of [false, true]) test(observed
+  ? 'three independent MCP players join an observer table and finish three fast rounds without lost acknowledgements'
+  : 'three ordinary MCP processes play, settle, and vacate a whole game using only their own views',
   {timeout:30000}, async t => {
     const s = await service();
     const clients = [0,1,2].map(i => new Client({ name:'seat-' + i, version:'1' }));
@@ -161,12 +163,27 @@ test('three ordinary MCP processes play, settle, and vacate a whole game using o
       return JSON.parse(r.content[0].text);
     }
 
+    const rounds = observed ? 3 : 1;
+    const watcher = observed ? await s.client() : null;
+    let roomId;
+    if (watcher) {
+      assert.ok((await watcher.call('create_room', {game:'doudizhu'})).ok);
+      ({roomId} = await watcher.wait('room_created'));
+      assert.deepEqual(s.snapshot().identities, []);
+    }
     for (const i of [0,1,2]) await call(i, 'identify', {name:'选手' + i});
-    const {roomId} = await call(0, 'create_room', {game:'doudizhu'});
-    await call(0, 'set_option', {key:'totalRounds', value:1});
-    for (const i of [1,2]) await call(i, 'join_room', {roomId});
+    if (!watcher) {
+      ({roomId} = await call(0, 'create_room', {game:'doudizhu'}));
+      await call(0, 'set_option', {key:'totalRounds', value:rounds});
+    }
+    for (const i of (observed ? [0,1,2] : [1,2])) {
+      const seat = await call(i, 'join_room', {roomId});
+      assert.equal(seat.autoStart, observed);
+      assert.equal(seat.mySeat, i);
+    }
     for (const i of [0,1,2]) await call(i, 'ready', {ready:true});
-    await call(0, 'start_game');
+    if (watcher) assert.ok((await watcher.wait('game_started')).spectator);
+    else await call(0, 'start_game');
 
     // Each client follows a deterministic test script. No referee has to
     // choose an actor, view other hands, poll the DB, or advance the turn.
@@ -178,7 +195,7 @@ test('three ordinary MCP processes play, settle, and vacate a whole game using o
         for (let j=0; j<3; j++) {
           if (i !== j) assert.ok(state.hands[j].every(c => c === null));
         }
-        if (view.reason === 'game_over') return state;
+        if (view.reason === 'game_over' || view.reason === 'round_end') return state;
         assert.equal(view.reason, 'my_turn');
         assert.equal(state.currentPlayer, i);
         // Bid 3, then lead one card or pass to get a predictable spring.
@@ -189,12 +206,34 @@ test('three ordinary MCP processes play, settle, and vacate a whole game using o
       }
       assert.fail('No final settlement');
     }
-    const ends = await Promise.all([play(0), play(1), play(2)]);
-    for (const end of ends) {
-      assert.equal(end.spring, 'spring');
-      assert.equal(end.roundHistory.length, 1);
-      assert.equal(end.cumulativeScore[end.landlord], 12);
-      assert.deepEqual(end.cumulativeScore, ends[0].cumulativeScore);
+    for (let round = 1; round <= rounds; round++) {
+      const ends = await Promise.all([play(0), play(1), play(2)]);
+      for (const end of ends) {
+        assert.equal(end.phase, round === rounds ? 'over' : 'roundEnd');
+        assert.equal(end.spring, 'spring');
+        assert.equal(end.roundHistory.length, round);
+        assert.equal(end.roundHistory.at(-1).deltas[end.landlord], 12);
+        assert.deepEqual(end.cumulativeScore, ends[0].cumulativeScore);
+      }
+      if (watcher) {
+        const view = await watcher.wait('game_state', m =>
+          m.state.currentRound === round && m.state.phase === ends[0].phase);
+        assert.deepEqual(view.state.cumulativeScore, ends[0].cumulativeScore);
+        assert.ok(view.state.hands.every(h => h.every(c => c === null)));
+        assert.equal(view.state.actions.length, 59);
+      }
+      if (round === rounds) break;
+      await call(0, 'next_round');
+      for (const i of [0,1,2]) {
+        // Processes may receive their initial state slightly apart.
+        let current;
+        for (let n = 0; n < 50; n++) {
+          current = (await call(i, 'get_state')).state.currentRound;
+          if (current === round + 1) break;
+          await sleep(10);
+        }
+        assert.equal(current, round + 1);
+      }
     }
     for (const i of [0,1,2]) assert.ok((await call(i, 'leave_room')).left);
     assert.deepEqual((await call(0, 'list_rooms')).rooms, []);

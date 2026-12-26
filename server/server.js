@@ -54,15 +54,26 @@ app.use((req,res)=>res.status(404).json({error:'not_found'}));
 wss.on('connection',ws=>{
   if(stopping){ws.close(1012,'service restarting');return;}
   ws.alive=true;ws.on('pong',()=>{ws.alive=true;});ws.on('error',()=>{});
-  let tokens=40,last=Date.now(),dropped=0;
+  // Pace the reader instead of silently losing a move and its receipt.
+  // The socket can still deliver a few frames already in the same TCP chunk.
+  const burst = 40, refillMs = 100;
+  let tokens = burst, last = performance.now(), resume;
   ws.on('message',raw=>{
-    if(stopping)return;
-    const now=Date.now();tokens=Math.min(40,tokens+(now-last)*0.01);last=now;
-    if(tokens<1){if(++dropped>40)ws.close(1008,'rate limit');return;}tokens--;dropped=0;
+    if (stopping || ws.readyState !== ws.OPEN) return;
+    const now = performance.now();
+    tokens = Math.min(burst, tokens + (now - last) / refillMs) - 1;
+    last = now;
+    if (tokens < -10) return ws.close(1008, 'rate limit');
+    if (tokens < 1) {
+      ws.pause();
+      clearTimeout(resume);
+      resume = setTimeout(() => ws.resume(), Math.ceil((1 - tokens) * refillMs));
+      resume.unref();
+    }
     let msg;try{msg=JSON.parse(raw.toString());}catch(_){return;}
     tables.dispatch(ws,msg);
   });
-  ws.on('close',()=>tables.disconnect(ws));
+  ws.on('close',()=>{clearTimeout(resume);tables.disconnect(ws);});
 });
 wss.on('error',e=>console.error('[websocket]',e.message));
 const heartbeat=setInterval(()=>{
