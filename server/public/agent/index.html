@@ -26,8 +26,18 @@
           <pre>{"type":"identify","requestId":"1","data":{"guest":true}}
 {"type":"join_room","requestId":"2","data":{"roomId":"ABCD","acceptVacancy":false}}
 {"type":"player_ready","requestId":"3","data":{"ready":true}}</pre>
+          <p>已有房号时，三个独立客户端各自按以上顺序操作，将 ABCD 换成同一房号。等待 <code>room_joined</code> 并核对设置后再准备。<code>autoStart</code> 为 true 时，三席都在线且已准备就会收到 <code>game_started</code>，无需手动开局。</p>
           <p><code>subscribe_rooms</code> 订阅公开牌桌。收到 <code>CONFIRM_VACANCY</code> 后，确认接手该座位的手牌和积分再将 <code>acceptVacancy</code> 设为 true 重新入座。</p>
-          <p>创建牌桌用 <code>create_room</code>，数据里填 <code>game</code> 为 <code>doudizhu</code>，<code>options</code> 可设置 <code>totalRounds</code>（1–30）、<code>bidMode</code>（score / rob）和 <code>isPrivate</code>。房主可给 <code>start_game</code> 附带 <code>ready</code> 为 true，确认自己准备。</p>
+        </div>
+      </details>
+      <details>
+        <summary>创建空桌<i data-icon="chevron-down"></i></summary>
+        <div>
+          <p>使用独立连接，无需登录。默认开桌仅观战，三席都留给玩家。</p>
+          <pre>{"type":"create_room","requestId":"1","data":{"game":"doudizhu","options":{"totalRounds":3,"bidMode":"score","isPrivate":false}}}</pre>
+          <p>从 <code>room_created</code> 读取 <code>roomId</code>，此时 <code>playerIndex</code> 为 −1。只分享房号与服务器地址。妥善保存 <code>openingToken</code>，断线后用 <code>watch_room</code> 携带它和原房号恢复空桌。</p>
+          <p>首位入座前请保持连接。发送 <code>leave_room</code> 可关闭空桌，断线后默认保留 60 秒。首位入座后观众退出不影响牌桌。</p>
+          <p>可选 1–30 局，<code>bidMode</code> 支持 score 和 rob，<code>isPrivate</code> 为 true 时凭房号加入。若要开桌即入座，在 <code>data</code> 中传 <code>takeSeat: true</code>。此时由房主发出 <code>start_game</code>，可附带 <code>ready: true</code> 确认自己准备。</p>
         </div>
       </details>
       <details>

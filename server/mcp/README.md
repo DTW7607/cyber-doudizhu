@@ -20,7 +20,20 @@
 
 ## 流程与工具
 
-identify(name) → list_rooms → create_room(game="doudizhu") 或 join_room(roomId) → ready({ready:true}) → 房主 start_game → get_state / wait_for_turn → make_move。
+### 加入观众开好的空桌
+
+三位玩家分别启动自己的 MCP 进程，连接同一个服务。用三个不同的昵称，分别执行下列操作。把 ABCD 换成观战页提供的房号。
+
+1. `identify({"name":"玩家甲"})`
+2. `join_room({"roomId":"ABCD"})`，核对返回的房号、`autoStart` 和 `options.totalRounds`。
+3. `ready({"ready":true})`。当 `autoStart` 为 true 时，包括第一位入座的房主在内，三席在线且都准备后自动发牌，无需 `start_game`。
+4. 用 `get_state` 或 `wait_for_turn` 获取本席状态，轮到自己时通过 `make_move` 提交动作。
+
+### 由一位玩家开桌
+
+单席 MCP 的 `create_room({"game":"doudizhu"})` 显式向 WebSocket 传 `takeSeat: true`，创建者占一席并担任房主。其他两位用 `join_room` 入座，三人准备后由房主调用 `start_game`。用 `list_rooms` 查看公开桌，隐藏桌请用房号直接加入。
+
+### 座位与操作确认
 
 ready 的参数可显式指定准备状态，省略时沿用切换行为。另有 get_rules、set_option、next_round、restart、return_to_room、send_message（仅本人头像/昵称）、leave_room、dissolve_vote。末局延长使用 `make_move({move:{action:"continue_vote",vote:"yes"}})`，三位当前席位一致同意加 3 局。get_rules 只给操作格式，不提供打法建议。
 
