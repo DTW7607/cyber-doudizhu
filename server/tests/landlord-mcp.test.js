@@ -51,3 +51,85 @@ test('MCP does not report success for unrelated broadcasts without a request ack
   assert.equal(result.isError,true);assert.match(result.content[0].text,/No server acknowledgement/);
  }finally{await c.close();for(const ws of wss.clients)ws.terminate();await new Promise(r=>wss.close(r));}
 });
+
+test('ending only the stdio host pipe disconnects the AI seat even with a live game socket', {timeout:10000}, async t => {
+  const {service,sleep} = require('./helpers/service');
+  const {once} = require('node:events');
+  const {createInterface} = require('node:readline');
+  const s = await service({env:{GAMENEST_WAITING_GRACE_MS:'250'}});
+  const agent = spawn(process.execPath, ['mcp/server.js'], {
+    env:{...process.env, GAMENEST_URL:s.origin.replace('http:', 'ws:')},
+    stdio:['pipe','pipe','pipe'],
+  });
+  const exit = once(agent, 'exit');
+  t.after(async () => {
+    if (agent.exitCode === null) agent.kill('SIGTERM');
+    await exit;
+    await s.close();
+  });
+  const lines = createInterface({input:agent.stdout});
+  const write = msg => agent.stdin.write(JSON.stringify({jsonrpc:'2.0',...msg}) + '\n');
+  const receive = async id => {
+    for (;;) {
+      const reply = JSON.parse((await once(lines, 'line'))[0]);
+      if (reply.id === id) { assert.ok(!reply.error); return reply.result; }
+    }
+  };
+  write({id:1, method:'initialize', params:{protocolVersion:'2025-06-18', capabilities:{}, clientInfo:{name:'stdio-test',version:'1'}}});
+  await receive(1);
+  write({method:'notifications/initialized'});
+  write({id:2, method:'tools/call', params:{name:'create_room', arguments:{game:'doudizhu', name:'Pipe test'}}});
+  const result = await receive(2);
+  assert.ok(!result.isError);
+  assert.ok(JSON.parse(result.content[0].text).roomId);
+  assert.equal((await (await fetch(s.origin + '/api/rooms')).json()).rooms.length, 1);
+  agent.stdin.end();
+  for (let i=0; i<100 && agent.exitCode === null; i++) await sleep(20);
+  assert.equal(agent.exitCode, 0, 'the host need not explicitly signal the child');
+  for (let i=0; i<100 && s.snapshot().rooms.length; i++) await sleep(20);
+  assert.deepEqual(s.snapshot().rooms, []);
+});
+
+test('lost player acknowledgement forces a fresh state read, never a replay', {timeout:12000}, async t => {
+  const {WebSocketServer} = require('ws');
+  const {once} = require('node:events');
+  const wss = new WebSocketServer({host:'127.0.0.1',port:0});
+  await once(wss, 'listening');
+  const c = new Client({name:'resync-test',version:'1'});
+  t.after(async () => {
+    await c.close();
+    for (const ws of wss.clients) ws.terminate();
+    await new Promise(resolve => wss.close(resolve));
+  });
+  const moves = [];
+  const room = {roomId:'TEST', game:'doudizhu', playerIndex:0, identityToken:'demo', resumeToken:'seat',
+    phase:'playing', paused:false, players:[{index:0,isHost:true}], options:{},
+    state:{phase:'bidding',currentPlayer:0,revision:3}};
+  wss.on('connection', ws => ws.on('message', raw => {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'game_move') {
+      moves.push(msg.data);
+      return; // No ACK and no broadcast. The server accepted a move before the network failed.
+    }
+    if (msg.type === 'create_room') ws.send(JSON.stringify({...room, type:'room_created'}));
+    if (msg.type === 'get_state') ws.send(JSON.stringify({...room, type:'room_joined', state:{...room.state,revision:4,currentPlayer:1}}));
+    ws.send(JSON.stringify({type:'action_result',requestId:msg.requestId,ok:true}));
+  }));
+  await c.connect(new StdioClientTransport({command:process.execPath,args:['mcp/server.js'],
+    env:{...process.env,GAMENEST_URL:'ws://127.0.0.1:' + wss.address().port}, stderr:'pipe'}));
+  const call = async (name,args={}) => {
+    const r = await c.callTool({name,arguments:args});
+    assert.ok(!r.isError);
+    return JSON.parse(r.content[0].text);
+  };
+  await call('create_room', {game:'doudizhu',name:'Resync'});
+  const result = await call('make_move', {move:{score:1}});
+  assert.ok(result.unconfirmed && !result.ok);
+  assert.equal((await call('wait_for_turn')).reason, 'sync_required');
+  assert.equal((await call('make_move', {move:{score:1}})).stale, true);
+  const state = await call('get_state');
+  assert.equal(state.state.revision, 4);
+  assert.equal(state.needsSync, false);
+  assert.equal(state.isMyTurn, false);
+  assert.deepEqual(moves, [{score:1, expectedRevision:3}]);
+});

@@ -2,16 +2,13 @@
 // Modified 2026-11-12: landlord-only ordinary-player tools; no strategy/bot tools; local-only MCP.
 // GameNest MCP server: lets an AI agent play GameNest as a normal player seat.
 // stdout is reserved for the MCP stdio transport; all logs go to stderr.
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+const game = require('../games/doudizhu');
 const WebSocket = require('ws');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { z } = require('zod');
 const guides = require('./move-guides');
 
-const ROOT = path.resolve(__dirname, '..');
 const URL_BASE = process.env.GAMENEST_URL || 'ws://localhost:3000';
 const log = (...a) => console.error('[gamenest-mcp]', ...a);
 
@@ -22,32 +19,12 @@ if (process.argv.includes('--referee')) {
   process.once('disconnect', () => process.exit(0));
 }
 
-// ---------- game metadata ----------
-function loadCatalog() {
-  try {
-    const w = {};
-    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'public/js/game-catalog.js'), 'utf8'), { window: w, document: {}, navigator: {} });
-    return w.gameCatalog || {};
-  } catch (e) { return {}; }
-}
+// The table can host built-in opponents. MCP exposes the normal player's
+// operations only. There is deliberately no strategy or bot-management tool.
 function listGames() {
-  const catalog = loadCatalog();
-  return fs.readdirSync(path.join(ROOT, 'games'))
-    .filter((f) => f === 'doudizhu.js')
-    .map((f) => f.replace(/\.js$/, ''))
-    .map((id) => {
-      let mod = {};
-      try { mod = require(path.join(ROOT, 'games', id)); } catch (e) { /* ignore */ }
-      const c = catalog[id] || {};
-      return {
-        id, name: c.name || id,
-        minPlayers: mod.minPlayers || 2, maxPlayers: mod.maxPlayers || c.maxPlayers || 2,
-        hasBot: false,
-        realtime: !!mod.realtime,
-      };
-    });
+  return [{ id:game.name, name:'斗地主', minPlayers:game.minPlayers,
+    maxPlayers:game.maxPlayers, hasBot:true, realtime:false }];
 }
-const gameMod = (id) => { try { return require(path.join(ROOT, 'games', id)); } catch (e) { return null; } };
 
 // ---------- session (one WebSocket per process) ----------
 const S = {
@@ -56,16 +33,17 @@ const S = {
   seq: 0,            // increments on every state broadcast
   lastError: null,   // {seq, message, code, at}
   leaving: false, reconnecting: false, revoked: false, paused: false,
+  needsSync: false, reconnectGraceMs: null,
 };
 const listeners = new Set();
-const acknowledgements = new Map();
+const pending = new Map();
 let requestNumber = 0, connecting = null;
 const notify = () => { for (const f of Array.from(listeners)) f(); };
 function resetRoom(reason = null) {
   Object.assign(S, {
     match: null, roomId: null, resumeToken: null, state: null, phase: null,
     mySeat: null, game: null, players: [], paused: false, options: {},
-    dissolution: null, roomEndReason: reason,
+    dissolution: null, roomEndReason: reason, needsSync:false, reconnectGraceMs:null,
   });
 }
 const resumeData = () => ({
@@ -81,7 +59,7 @@ function connect() {
     const t = setTimeout(() => { try { ws.terminate(); } catch (e) { /* ignore */ } reject(new Error('connect timeout: ' + URL_BASE)); }, 8000);
     ws.on('open', () => { clearTimeout(t); S.ws = ws; resolve(); });
     ws.on('error', (e) => { clearTimeout(t); log('ws error', e.message); reject(new Error('cannot connect to ' + URL_BASE + ': ' + e.message)); });
-    ws.on('message', (raw) => { let m; try { m = JSON.parse(raw.toString()); } catch (e) { return; } onMessage(m); });
+    ws.on('message', (raw) => { if (S.ws !== ws) return; let m; try { m = JSON.parse(raw.toString()); } catch (e) { return; } onMessage(m); });
     ws.on('close', () => {
       if (S.ws !== ws) return;
       S.ws = null; S.paused = true; notify();
@@ -96,12 +74,14 @@ async function autoResume() {
   if (S.reconnecting || S.revoked) return;
   S.reconnecting = true;
   const previousSeat = S.resumeToken;
-  for (let i = 0; i < 10 && !S.leaving && !S.revoked && S.roomId; i++) {
+  const until = Date.now() + (S.reconnectGraceMs || 180000);
+  for (let i = 0; !S.leaving && !S.revoked && S.roomId && Date.now() < until; i++) {
     await new Promise((r) => setTimeout(r, 1000 * Math.min(i + 1, 5)));
+    if (S.leaving || S.revoked || !S.roomId || S.resumeToken !== previousSeat) break;
     try {
       await connect();
       if (S.leaving || S.revoked || !S.roomId || S.resumeToken !== previousSeat || S.ws._identified) break;
-      const result = await sendAndWait('join_room', resumeData(), null, 4000);
+      const result = await sendAndWait('join_room', resumeData(), 4000);
       if (!S.roomId || S.revoked) break;
       if (!result.ok) throw new Error(result.error);
       log('resumed room', S.roomId);
@@ -122,21 +102,13 @@ function applyRoomInfo(m) {
   if (m.phase) S.phase = m.phase;
   if (m.players) S.players = m.players;
   if (m.options) S.options = m.options;
+  if (Number.isFinite(m.reconnectGraceMs)) S.reconnectGraceMs = m.reconnectGraceMs;
   if ('match' in m) S.match = m.match;
-  if ('state' in m && m.state) { S.state = m.state; S.seq++; }
-}
-
-// drawguess strokes arrive as deltas on the current canvas instead of a full game_state
-function applyDelta(d) {
-  const task = S.state && S.state.myTask;
-  if (!d || !task || !Array.isArray(task.strokes)) return;
-  if (d.op === 'stroke' && d.stroke) task.strokes.push(d.stroke);
-  else if (d.op === 'trim') task.strokes.length = Math.min(task.strokes.length, d.n || 0);
-  S.seq++;
+  if ('state' in m) { S.state = m.state; S.seq++; S.needsSync = false; }
 }
 
 function onMessage(m) {
-  if (m.type === 'action_result') { acknowledgements.set(m.requestId,m); notify(); return; }
+  if (m.type === 'action_result') { pending.get(m.requestId)?.(m); return; }
   if (m.type === 'room_update') S.seq++;
   switch (m.type) {
     case 'identified':
@@ -150,67 +122,66 @@ function onMessage(m) {
     case 'room_created': S.match = null; applyRoomInfo(m); break; // fresh room: drop the previous room's match
     case 'game_started': applyRoomInfo(m); S.phase = 'playing'; break;
     case 'game_state': applyRoomInfo(m); if (m.state) S.phase = 'playing'; break;
-    case 'game_delta': applyDelta(m.delta); break;
-    case 'player_index_updated': S.mySeat = m.playerIndex; break;
     case 'left_room': case 'kicked': resetRoom(); break;
     case 'error':
-      if (m.requestId) acknowledgements.set(m.requestId,{ok:false,message:m.message,code:m.code});
+      if (m.requestId) pending.get(m.requestId)?.({ok:false,message:m.message,code:m.code});
       if (m.code === 'SEAT_EXPIRED') resetRoom('expired');
       if (m.code === 'IDENTITY_INVALID') { S.revoked = true; S.identityToken = undefined; S.name = null; S.leaving = true; resetRoom(); }
       S.lastError = { seq: S.seq, message: m.message, code: m.code || null, at: Date.now() }; break;
     default: applyRoomInfo(m);
   }
-  if (m.type === 'room_update' && m.phase === 'lobby') S.state = null;
+  if (m.type === 'room_update' && m.phase !== 'playing') S.state = null;
   notify();
 }
 
-async function connectAndSend(type, data) {
-  await connect();
-  S.ws.send(JSON.stringify({ type, data: data || {} }));
-}
-
-// Correlate each result with its request, never with another player's broadcast.
-async function sendAndWait(type, data, pred, ms) {
+// Record the revision before awaiting the connection. A move prepared against
+// an older hand must not silently acquire a newer revision during a reconnect.
+async function sendAndWait(type, data, ms = 4000) {
+  const revision = S.state?.revision;
+  const roomId = S.roomId;
   await connect();
   if (!['identify','create_room','join_room'].includes(type) && !S.ws._identified && S.identityToken) {
-    const restored = await sendAndWait(S.roomId ? 'join_room' : 'identify', S.roomId ? resumeData() : {identityToken:S.identityToken}, null, 4000);
+    const restored = await sendAndWait(S.roomId ? 'join_room' : 'identify',
+      S.roomId ? resumeData() : {identityToken:S.identityToken});
     if (!restored.ok) return restored;
   }
+  if (type === 'game_move' && (revision == null || S.roomId !== roomId ||
+      S.state?.revision !== revision || S.needsSync)) {
+    return { ok:false, stale:true, error:'The table changed. Read get_state before deciding again.' };
+  }
   S.lastError = null;
+  const ws = S.ws;
   const requestId = 'mcp-' + (++requestNumber);
-  const body = type === 'game_move' ? {...data, expectedRevision:S.state?.revision} : (data || {});
+  const body = type === 'game_move' ? {...data, expectedRevision:revision} : (data || {});
   return new Promise(resolve => {
-    const done = result => { clearTimeout(timer); listeners.delete(check); acknowledgements.delete(requestId); resolve(result); };
-    const check = () => {
-      const ack = acknowledgements.get(requestId);
-      if (ack) return done(ack.ok ? {ok:true} : {ok:false,error:ack.message,code:ack.code});
-      if (S.revoked) done({ok:false,error:'Session replaced. Explicitly identify again.',code:'SESSION_REPLACED'});
+    const done = result => {
+      clearTimeout(timer);
+      listeners.delete(check);
+      pending.delete(requestId);
+      if (result.unconfirmed && S.roomId) S.needsSync = true;
+      resolve(result);
     };
-    const timer = setTimeout(() => done({ok:false,unconfirmed:true,error:'No server acknowledgement; inspect state before retrying.'}), ms || 4000);
+    const check = () => {
+      if (S.revoked) done({ok:false,error:'Session replaced. Explicitly identify again.',code:'SESSION_REPLACED'});
+      else if (S.ws !== ws) done({ok:false,unconfirmed:true,error:'Connection lost. Inspect state before retrying.'});
+    };
+    const timer = setTimeout(() => done({ok:false,unconfirmed:true,error:'No server acknowledgement. Inspect state before retrying.'}), ms);
     listeners.add(check);
-    try { S.ws.send(JSON.stringify({type,data:body,requestId})); }
-    catch (_) { done({ok:false,unconfirmed:true,error:'Connection lost; inspect state before retrying.'}); }
+    pending.set(requestId, ack => done(ack.ok ? {ok:true} : {ok:false,error:ack.message,code:ack.code}));
+    try { ws.send(JSON.stringify({type,data:body,requestId})); }
+    catch { done({ok:false,unconfirmed:true,error:'Connection lost. Inspect state before retrying.'}); }
   });
 }
 
 // ---------- derived info ----------
-// mahjong-style games end with phase 'over' + winners[] and leave state.winner unset
-const isOver = (st) => !!st && ((st.winner !== null && st.winner !== undefined) || st.phase === 'over');
 function actorInfo() {
   const st = S.state;
-  if (!st || S.phase !== 'playing') return { currentActor: null, pendingActors: null, isMyTurn: false, over: false };
-  const gm = S.game && gameMod(S.game);
-  let actor = st.currentPlayer;
-  try { if (gm && gm.getCurrentActor) actor = gm.getCurrentActor(st); } catch (e) { /* ignore */ }
-  let pending = null;
-  try { if (gm && gm.getPendingActors) pending = gm.getPendingActors(st); } catch (e) { /* ignore */ }
-  const over = isOver(st);
-  let mine;
-  if (Array.isArray(pending)) mine = pending.indexOf(S.mySeat) >= 0;
-  else if (Number.isInteger(actor) && actor >= 0) mine = actor === S.mySeat;
-  else mine = true; // currentPlayer -1/null: simultaneous or race game (2048, sudoku, minesweeper...)
-  if (st.phase === 'round_end' || st.phase === 'roundEnd') mine = false; // twentyfour: the server starts the next round itself
-  return { currentActor: Number.isInteger(actor) ? actor : null, pendingActors: pending, isMyTurn: !over && !S.paused && !st.paused && !!mine, over };
+  if (!st || S.phase !== 'playing') return {currentActor:null, pendingActors:null, isMyTurn:false, over:false};
+  const over = st.winner != null || st.phase === 'over';
+  const currentActor = game.getCurrentActor(st);
+  const isMyTurn = !over && !S.paused && !st.paused && !S.needsSync && ['bidding','playing'].includes(st.phase)
+    && S.ws?.readyState === WebSocket.OPEN && currentActor === S.mySeat;
+  return {currentActor, pendingActors:null, isMyTurn, over};
 }
 function snapshot(includeState) {
   const a = actorInfo();
@@ -218,6 +189,7 @@ function snapshot(includeState) {
     connected: !!(S.ws && S.ws.readyState === WebSocket.OPEN),
     roomId: S.roomId, roomEndReason: S.roomEndReason || null, game: S.game, mySeat: S.mySeat, phase: S.phase,
     isHost: !!S.players.find((p) => p.index === S.mySeat && p.isHost),
+    needsSync:S.needsSync, reconnectGraceMs:S.reconnectGraceMs,
     players: S.players, dissolution: S.dissolution, options: S.options, match: S.match,
     seq: S.seq, currentActor: a.currentActor, pendingActors: a.pendingActors,
     isMyTurn: a.isMyTurn, gameOver: a.over, paused: !!(S.paused || S.state?.paused), sessionReplaced: S.revoked,
@@ -231,14 +203,13 @@ function snapshot(includeState) {
 // ---------- MCP ----------
 const server = new McpServer({ name: 'gamenest', version: '1.0.0' });
 const text = (o) => ({ content: [{ type: 'text', text: typeof o === 'string' ? o : JSON.stringify(o) }] });
-const ENABLED_TOOLS = new Set(['list_games','get_rules','create_room','join_room','set_option','ready','start_game','get_state','wait_for_turn','make_move','restart','next_round','return_to_room','send_message','leave_room','identify','list_rooms','dissolve_vote']);
-const tool = (name, description, schema, fn) => ENABLED_TOOLS.has(name) && server.registerTool(name, { description, inputSchema: schema }, async (args) => {
+const tool = (name, description, schema, fn) => server.registerTool(name, { description, inputSchema: schema }, async (args) => {
   try { return text(await fn(args || {})); } catch (e) { return { isError: true, content: [{ type: 'text', text: String((e && e.message) || e) }] }; }
 });
 const needRoom = () => { if (!S.roomId) throw new Error('not in a room: call create_room or join_room first'); };
 const roomAction = (type, label, mk) => async (args) => {
   needRoom();
-  const r = await sendAndWait(type, mk ? mk(args) : {}, null, 1500);
+  const r = await sendAndWait(type, mk ? mk(args) : {}, 1500);
   if (!r.ok) throw new Error(r.error);
   return Object.assign({ done: label }, snapshot(false));
 };
@@ -247,7 +218,7 @@ tool('identify', 'Create or resume a normal player identity. Same nickname rules
   if (S.revoked && !name) throw new Error('Session replaced. Provide name to explicitly log in again.');
   if (S.revoked && S.ws) { const old = S.ws; S.ws = null; old.close(); }
   S.leaving = false;
-  const r = await sendAndWait('identify', {name,identityToken:S.identityToken}, () => !!S.identityToken && !!S.name, 3000);
+  const r = await sendAndWait('identify', {name,identityToken:S.identityToken}, 3000);
   if (!r.ok || r.unconfirmed) throw new Error(r.error || 'identity not confirmed');
   return {name:S.name, identified:true, roomId:S.roomId};
 });
@@ -267,7 +238,7 @@ tool('get_rules', 'Get the move JSON format and an example for a game. 获取某
 tool('create_room', 'Create a room for a game and become the host (seat 0). 创建房间。', { game: z.literal('doudizhu'), name: z.string().max(16).optional() }, async ({ game, name }) => {
   if (S.revoked) throw new Error('Session replaced: call identify with a name first.');
   S.leaving = false;
-  const r = await sendAndWait('create_room', { game, name, identityToken: S.identityToken, lang: 'zh' }, () => !!S.roomId && S.game === game, 3000);
+  const r = await sendAndWait('create_room', { game, name, identityToken: S.identityToken, lang: 'zh' }, 3000);
   if (!r.ok || r.unconfirmed) throw new Error(r.error || 'create_room failed (no response)');
   return snapshot(false);
 });
@@ -276,31 +247,37 @@ tool('join_room', 'Join an existing room by room id (shown in the browser). 加�
   if (S.revoked) throw new Error('Session replaced: call identify with a name first.');
   S.leaving = false;
   const id = roomId.toUpperCase();
-  const r = await sendAndWait('join_room', { roomId: id, name, identityToken: S.identityToken, lang: 'zh' }, () => S.roomId === id, 3000);
+  const r = await sendAndWait('join_room', { roomId: id, name, identityToken: S.identityToken, lang: 'zh' }, 3000);
   if (!r.ok || r.unconfirmed) throw new Error(r.error || 'join_room failed (no response)');
   return snapshot(false);
 });
 
-tool('add_bot', 'Host only, before start: add a built-in bot to the next free seat. 添加电脑玩家。', {}, roomAction('add_bot', 'add_bot'));
-tool('remove_bot', 'Host only, before start: remove the bot at a seat. 移除电脑。', { seat: z.number().int() }, roomAction('remove_bot', 'remove_bot', ({ seat }) => ({ botIndex: seat })));
 tool('set_option', 'Host only, before start: set a room option (e.g. key totalRounds, value 3). 设置房间选项。', { key: z.string(), value: z.any() }, roomAction('set_option', 'set_option', ({ key, value }) => ({ key, value })));
-tool('ready', 'Toggle my ready flag. Every human must be ready before start_game. 准备/取消准备。', {}, roomAction('player_ready', 'ready toggled'));
+tool('ready', 'Set ready explicitly or toggle if omitted. 准备或取消准备。', {ready:z.boolean().optional()}, roomAction('player_ready', 'ready', ({ ready }) => ({ ready })));
 
 tool('start_game', 'Host only: start the game (all humans ready, enough seats). 开始游戏。', {}, async () => {
   needRoom();
-  const r = await sendAndWait('start_game', {}, () => S.phase === 'playing' && !!S.state, 3000);
+  const r = await sendAndWait('start_game', {}, 3000);
   if (!r.ok) throw new Error(r.error);
   return snapshot(true);
 });
 
-tool('get_state', 'Latest game state as seen by my seat, plus mySeat, currentActor, isMyTurn, winner, players, seq. 获取当前局面。', {}, async () => snapshot(true));
+tool('get_state', 'My seat and public table state. Refreshes after an uncertain reply. 获取当前局面。', {}, async () => {
+  if (S.roomId && S.needsSync && !S.revoked) {
+    const reply = await sendAndWait('get_state', {});
+    if (!reply.ok && S.roomId) throw new Error(reply.error);
+  } else if (S.roomId && !S.ws && !S.leaving && !S.revoked) {
+    autoResume();
+  }
+  return snapshot(true);
+});
 
 tool('wait_for_turn', 'Wait for my turn, game/round end, pause, disconnection or session replacement (default 60s, max 120s). 等待回合或状态变化。', {
   timeoutSec: z.number().min(1).max(120).optional(),
 }, async ({ timeoutSec }) => {
   const ms = Math.min(timeoutSec || 60, 120) * 1000;
   const roundEnd = () => !!S.state && ['round_end','roundEnd'].includes(S.state.phase);
-  const ready = () => { const a = actorInfo(); return a.over || a.isMyTurn || roundEnd() || !S.roomId || S.paused || !S.ws || S.ws.readyState !== WebSocket.OPEN; };
+  const ready = () => { const a = actorInfo(); return S.needsSync || a.over || a.isMyTurn || roundEnd() || !S.roomId || S.paused || !S.ws || S.ws.readyState !== WebSocket.OPEN; };
   if (!ready()) {
     await new Promise((resolve) => {
       const done = () => { clearTimeout(t); listeners.delete(fn); resolve(); };
@@ -314,6 +291,7 @@ tool('wait_for_turn', 'Wait for my turn, game/round end, pause, disconnection or
   if (S.revoked) snap.reason = 'session_replaced';
   else if (snap.roomEndReason) snap.reason = 'room_closed';
   else if (!snap.connected) snap.reason = 'disconnected';
+  else if (snap.needsSync) snap.reason = 'sync_required';
   else if (snap.paused) snap.reason = 'paused';
   if (snap.reason === 'round_end') snap.hint = 'Round finished: call next_round to start the next one.';
   return snap;
@@ -327,7 +305,7 @@ tool('make_move', 'Send a game move object (see get_rules). Optional expectSeq (
   if (typeof expectSeq === 'number' && expectSeq !== S.seq) {
     return { ok: false, stale: true, error: 'state changed since seq ' + expectSeq, seq: S.seq };
   }
-  const r = await sendAndWait('game_move', move, null, 2000);
+  const r = await sendAndWait('game_move', move, 2000);
   const a = actorInfo();
   return Object.assign({}, r, { seq: S.seq, isMyTurn: a.isMyTurn, gameOver: a.over });
 });
@@ -337,26 +315,26 @@ const canvasStrokes = () => { const st = S.state; return (st && (st.strokes || (
 tool('restart', 'Host: restart the game after it ends; non-host: ask the host to restart. 重新开始。', {}, async () => {
   needRoom();
   const isHost = snapshot(false).isHost;
-  const r = await sendAndWait(isHost ? 'game_restart' : 'request_restart', {}, isHost ? null : () => true, 2500);
+  const r = await sendAndWait(isHost ? 'game_restart' : 'request_restart', {}, 2500);
   if (!r.ok) throw new Error(r.error);
   return snapshot(true);
 });
 tool('next_round', 'Advance from roundEnd to the next scheduled round. 下一局。', {}, async () => {
   needRoom();
-  const r = await sendAndWait('game_move', {action:'next_round'}, null, 2000);
+  const r = await sendAndWait('game_move', {action:'next_round'}, 2000);
   if (!r.ok) throw new Error(r.error);
   return snapshot(true);
 });
 tool('return_to_room', 'Go back to the room lobby after a game. 回到房间大厅。', {}, roomAction('return_to_room', 'return_to_room'));
 
-// The remaining room messages the browser client can send (drawguess strokes/guesses go through make_move).
+// Only normal profile updates are permitted.
 const EXTRA = ['set_avatar', 'set_name'];
 tool('send_message', 'Update my avatar or nickname: set_avatar {avatar}, set_name {name}. 修改自己的头像或昵称。', {
   type: z.enum(EXTRA),
   data: z.record(z.string(), z.any()).optional(),
 }, async ({ type, data }) => {
   needRoom();
-  const r = await sendAndWait(type, data || {}, () => false, 800);
+  const r = await sendAndWait(type, data || {}, 800);
   if (!r.ok) throw new Error(r.error);
   return Object.assign({ sent: type }, snapshot(false));
 });
@@ -364,7 +342,7 @@ tool('send_message', 'Update my avatar or nickname: set_avatar {avatar}, set_nam
 tool('leave_room', 'Leave the current room and give up the seat. 离开房间。', {}, async () => {
   S.leaving = true;
   if (S.roomId) {
-    const r = await sendAndWait('leave_room', {}, () => !S.roomId, 2000);
+    const r = await sendAndWait('leave_room', {}, 2000);
     if (!r.ok || r.unconfirmed) { S.leaving = false; throw new Error(r.error || 'leave_room not confirmed'); }
   }
   resetRoom();
@@ -373,7 +351,7 @@ tool('leave_room', 'Leave the current room and give up the seat. 离开房间。
 
 // Transport: stdio by default (Claude, Cursor, Codex, Gemini CLI... all spawn it as a subprocess).
 // `--http[=port]` or MCP_HTTP_PORT serves the same tools over Streamable HTTP at /mcp for any other MCP client
-// or a remote agent. Bound to 127.0.0.1 unless MCP_HTTP_HOST says otherwise; there is no auth, so keep it local.
+// or a remote agent. Bound to 127.0.0.1 only.
 const httpArg = process.argv.find((a) => a === '--http' || a.startsWith('--http='));
 const httpPort = httpArg ? Number(httpArg.split('=')[1] || process.env.MCP_HTTP_PORT || 3333) : Number(process.env.MCP_HTTP_PORT || 0);
 
@@ -411,7 +389,13 @@ async function startHttp(port) {
 
 (async () => {
   if (httpPort) await startHttp(httpPort);
-  else await server.connect(new StdioServerTransport());
+  else {
+    // Closing an MCP host's input pipe must also relinquish its WebSocket.
+    // Otherwise the heartbeat keeps a headless seat alive indefinitely.
+    process.stdin.once('end', () => process.exit(0));
+    process.stdin.once('close', () => process.exit(0));
+    await server.connect(new StdioServerTransport());
+  }
   log('ready, GAMENEST_URL=' + URL_BASE);
 })().catch((e) => { log('fatal', e); process.exit(1); });
 process.on('SIGTERM', () => process.exit(0));
