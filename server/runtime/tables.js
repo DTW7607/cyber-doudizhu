@@ -3,15 +3,15 @@
 const crypto = require('node:crypto');
 const game = require('../games/doudizhu');
 const match = require('./match');
-const { occupied, vacant, seats, directoryEntry } = require('./seats');
+const { vacant, seats, directoryEntry, clearVote } = require('./seats');
 const zh = require('../lang/server-zh');
-const { StateStore } = require('./state-store');
+const { StateStore, migrateTable } = require('./state-store');
 const { Presence, finished, online } = require('./presence');
 const normalizeName = v => typeof v === 'string' ? v.normalize('NFKC').replace(/\s+/gu, ' ').trim() : '';
 const nameKey = v => normalizeName(v).toLowerCase();
 const freshToken = () => crypto.randomBytes(32).toString('base64url');
 const validName = n => n && [...n].length <= 16 && !/[<>\u0000-\u001f\u007f\p{Cf}]/u.test(n);
-const mutationTypes = new Set(['identify','logout','add_bot','remove_bot','create_room','join_room','set_name','set_avatar','player_ready','start_game','set_option','set_private','game_move','leave_room','dissolve_vote','return_to_room','game_restart']);
+const mutationTypes = new Set(['identify','logout','create_room','join_room','set_name','set_avatar','player_ready','start_game','set_option','set_private','game_move','leave_room','dissolve_vote','return_to_room','game_restart']);
 
 class Tables {
   constructor(file, sockets, onFailure) {
@@ -24,12 +24,12 @@ class Tables {
     this.effects = null;
     this.failed = false;
     this.presence = new Presence();
-    this.botDelay = process.env.NODE_ENV === 'test' ? Number(process.env.TEST_BOT_MS || 1000) : 1050;
     this.disconnectedRooms = new Set();
     const now = Date.now();
     const saved = this.store.load();
     let changed = false;
     saved.rooms = saved.rooms.filter(room => {
+      if (migrateTable(room)) changed = true;
       for (const player of room.players) {
         const at = this.presence.restore(player.disconnectedAt, now);
         if (at !== player.disconnectedAt) changed = true;
@@ -43,7 +43,6 @@ class Tables {
     for (const [token, identity] of saved.identities) { this.identities.set(token, identity); this.byName.set(nameKey(identity.name), identity); }
     for (const savedRoom of saved.rooms) {
       const room = { ...savedRoom, options: savedRoom.options || {}, revision: savedRoom.revision || 0,
-        bots: new Map((savedRoom.bots || []).map(b => [b.index, match.createOpponent(b.index, b.difficulty)])),
         players: new Map(), readyPlayers: new Set(savedRoom.readyPlayers || []), votes: new Set(), host: null };
       for (const p of savedRoom.players) {
         const disconnected = { readyState: 3 };
@@ -63,7 +62,6 @@ class Tables {
       id: r.id, game: 'doudizhu', maxPlayers: 3, lang: r.lang || 'zh', phase: r.phase,
       state: r.state, options: r.options, isPrivate: !!r.isPrivate, createdAt: r.createdAt,
       revision: r.revision, readyPlayers: [...r.readyPlayers], hostIndex: r.players.get(r.host)?.index,
-      ...(r.bots.size ? { bots: [...r.bots.values()].map(({index, difficulty}) => ({index, difficulty})) } : {}),
       players: [...r.players.values()].map(p => ({ name: p.name, identityId: p.identityId, index: p.index,
         avatar: p.avatar, resumeToken: p.resumeToken, disconnectedAt: p.disconnectedAt }))
     })) };
@@ -97,7 +95,7 @@ class Tables {
   }
   paused(room) {
     return room.phase === 'playing' && !finished(room) &&
-      (occupied(room) < 3 || [...room.players].some(([ws, p]) => !online(ws, p)));
+      (room.players.size < 3 || [...room.players].some(([ws, p]) => !online(ws, p)));
   }
   dissolution(room) { return this.presence.dissolution(room); }
 
@@ -181,7 +179,6 @@ class Tables {
     if (type === 'game_started' || finished(room) || room.state.phase === 'roundEnd' || room.state.actions?.length === 0) {
       this.publishDirectory();
     }
-    this.scheduleOpponent(room);
     for (const [ws,p] of room.players) if (online(ws,p)) {
       const state = this.view(room,p.index);
       this.send(ws, this.roomMessage(room, { type, state, match: null, yourTurn: !this.paused(room) && !finished(room) && ['bidding','playing'].includes(state.phase) && state.currentPlayer === p.index }));
@@ -238,16 +235,9 @@ class Tables {
     ws.roomId = null;
     if (!info) return;
     room.players.delete(ws); room.readyPlayers.delete(info.index); room.votes.clear();
-    const ballot = room.state?.continueVoting;
-    if (ballot?.votes?.[info.index] != null) {
-      ballot.votes[info.index] = null;
-      ballot.continueYesVotes = ballot.votes.filter(v => v === 'yes').length;
-      ballot.continueNoVotes = ballot.votes.filter(v => v === 'no').length;
-      if (room.state.board) room.state.board.continueVoting = structuredClone(ballot);
-    }
+    clearVote(room.state, info.index);
   }
   closeRoom(room, reason, message) {
-    clearTimeout(room.botTimer);
     this.disconnectedRooms.delete(room);
     this.rooms.delete(room.id);
     for (const ws of room.players.keys()) ws.roomId = null;
@@ -274,7 +264,6 @@ class Tables {
     // Record a common cut-off without refreshing seats that were already away.
     this.transaction(() => {
       for (const room of this.rooms.values()) {
-        clearTimeout(room.botTimer);
         for (const p of room.players.values()) p.disconnectedAt ??= now;
       }
     });
@@ -306,7 +295,7 @@ class Tables {
   }
 
   startMatch(room) {
-    room.state = match.startMatch(room.options, room.players.size, room.state);
+    room.state = match.startMatch(room.options, room.state);
     room.phase = 'playing';
     room.revision++;
   }
@@ -315,66 +304,9 @@ class Tables {
     const state = room.state;
     const error = match.move(state, index, data);
     if (error) return error;
-    // Built-in opponents accept a human request to extend. Other seats still
-    // have to decide independently. Never vote on behalf of an absent player.
-    if (data.action === 'continue_vote' && data.vote === 'yes') {
-      for (const i of room.bots.keys()) {
-        if (state.continueVoting) match.move(state, i, {action: 'continue_vote', vote: 'yes'});
-      }
-    }
     room.revision++;
     this.broadcastState(room);
     return null;
-  }
-
-  scheduleOpponent(room) {
-    clearTimeout(room.botTimer);
-    const state = room.state;
-    if (room.phase !== 'playing' || !['bidding', 'playing'].includes(state?.phase) || this.paused(room)) return;
-    const opponent = room.bots.get(state.currentPlayer);
-    if (!opponent) return;
-    const revision = room.revision;
-    // Only schedule after the checkpoint is durable. A timer is never an
-    // authority to act after a departure, restart or seat change.
-    this.effect(() => {
-      room.botTimer = setTimeout(() => {
-        if (this.failed || this.rooms.get(room.id) !== room || room.revision !== revision ||
-            this.paused(room) || room.bots.get(state.currentPlayer) !== opponent) return;
-        this.transaction(() => {
-          const error = match.takeOpponentTurn(state, opponent);
-          if (error) throw new Error('Invalid local opponent move: ' + error);
-          room.revision++;
-          this.broadcastState(room);
-        });
-      }, this.botDelay);
-      room.botTimer.unref();
-    });
-  }
-
-  changeOpponent(ws, room, type, data) {
-    if (room.host !== ws) return this.error(ws, 'HOST_ONLY', '只有房主可以设置 AI 牌友。');
-    const index = data.index;
-    if (!Number.isInteger(index) || index < 0 || index > 2) {
-      return this.error(ws, 'ACTION_DISABLED', '请选择空席或已有的 AI 牌友。');
-    }
-    if (type === 'add_bot') {
-      if (!vacant(room, index)) return this.error(ws, 'SEAT_TAKEN', '这个座位已有人，请选择空席。');
-      if (room.phase === 'playing' && finished(room)) return this.error(ws, 'GAME_OVER', '请先返回准备区。');
-      const level = data.difficulty ?? 'normal';
-      if (!match.levels.includes(level)) return this.error(ws, 'OPTION_INVALID', '请选择有效的 AI 难度。');
-      room.bots.set(index, match.createOpponent(index, level));
-      if (room.phase === 'playing') {
-        room.state._hasBots = true;
-        room.state._realPlayerCount = room.players.size;
-        room.revision++;
-      }
-    } else {
-      if (room.phase === 'playing') return this.error(ws, 'GAME_STARTED', '牌局中不能移除 AI 牌友。');
-      if (!room.bots.delete(index)) return this.error(ws, 'ACTION_DISABLED', '只能移除 AI 牌友。');
-    }
-    room.votes.clear();
-    this.broadcast(room);
-    if (room.phase === 'playing') this.broadcastState(room);
   }
 
   dispatch(ws,msg) {
@@ -433,6 +365,10 @@ class Tables {
       }
       return this.error(ws,'SPECTATOR_READ_ONLY','观战模式不能参与牌局操作。');
     }
+    // Reject obsolete automatic-seat requests before creating an identity or table.
+    if (type === 'create_room' && (data.options?.mode !== undefined || data.options?.difficulty !== undefined)) {
+      return this.error(ws, 'OPTION_INVALID', '请创建普通牌桌，由三位玩家分别入座。');
+    }
     if (type === 'join_room' && data.resumeOnly) {
       // Check before rotating a token. An expired seat must not consume a
       // still-valid identity or silently claim a fresh vacancy.
@@ -486,23 +422,16 @@ class Tables {
           if(data.options.bidMode !== undefined && !['score','rob'].includes(data.options.bidMode))return fail('OPTION_INVALID','叫地主方式不正确。');
           if(data.options.bidMode)options.bidMode=data.options.bidMode;
           if (data.options.isPrivate === true) options.isPrivate = true;
-          if (data.options.mode === 'practice') {
-            options.mode = 'practice';
-            options.isPrivate = true;
-            options.totalRounds = rounds ?? 1;
-            options.difficulty = data.options.difficulty ?? 'normal';
-            if (!match.levels.includes(options.difficulty)) return fail('OPTION_INVALID', '请选择有效的 AI 难度。');
-          }
         }
         let id;
         do { id=Array.from(crypto.randomBytes(4),b=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b%32]).join(''); } while(this.rooms.has(id));
-        room={id,game:'doudizhu',maxPlayers:3,lang:'zh',phase:'lobby',state:null,options,isPrivate:!!options.isPrivate,createdAt:Date.now(),revision:0,readyPlayers:new Set(),players:new Map(),bots:new Map(),votes:new Set(),host:ws};
+        room={id,game:'doudizhu',maxPlayers:3,lang:'zh',phase:'lobby',state:null,options,isPrivate:!!options.isPrivate,createdAt:Date.now(),revision:0,readyPlayers:new Set(),players:new Map(),votes:new Set(),host:ws};
         this.rooms.set(id,room);
       } else {
         room=this.rooms.get(id);
         if(!room)return fail('ROOM_NOT_FOUND','房间不存在。');
         if (!seat && room.phase === 'playing' && finished(room)) return fail('GAME_OVER', '本桌已结束，请等待房主返回准备区。');
-        if(!seat && occupied(room)>=3)return fail('GAME_STARTED','牌桌已满，可以选择观战。');
+        if(!seat && room.players.size>=3)return fail('GAME_STARTED','牌桌已满，可以选择观战。');
         // Web clients ask to confirm inheriting an in-progress hand, even
         // when entering by code or when the directory changed after a click.
         if (!seat && room.phase === 'playing' && data.acceptVacancy === false) {
@@ -519,11 +448,6 @@ class Tables {
         info={index,name:ws.identity.name,identityId:ws.identity.id,avatar:'😊',resumeToken:crypto.randomUUID(),disconnectedAt:null};
       }
       room.players.set(ws,info);ws.roomId=room.id;room.votes.clear();this.electHost(room);
-      if (type === 'create_room' && room.options.mode === 'practice') {
-        for (const i of [1, 2]) room.bots.set(i, match.createOpponent(i, room.options.difficulty));
-        room.readyPlayers.add(info.index);
-        this.startMatch(room);
-      }
       this.joinMessage(ws,room,type==='create_room'?'room_created':'room_joined');
       this.broadcast(room);if(room.phase==='playing')this.broadcastState(room);
       return;
@@ -536,7 +460,6 @@ class Tables {
     }
     if (!room) return fail('NOT_IN_ROOM','请先入座。');
     const info=room.players.get(ws);
-    if (type === 'add_bot' || type === 'remove_bot') return this.changeOpponent(ws, room, type, data);
     if (type==='get_state') return this.joinMessage(ws,room,'room_joined');
     if (type==='player_ready') {
       if(room.phase==='playing')return fail('GAME_STARTED','牌局已开始。');
@@ -565,7 +488,7 @@ class Tables {
       if(room.host!==ws)return fail('HOST_ONLY','只有房主可以开始。');
       if(type==='start_game' && room.phase==='playing')return fail('GAME_STARTED','牌局已开始。');
       if(type==='game_restart' && !finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束，不能重新发牌。');
-      if(occupied(room)!==3)return fail('PLAYERS_REQUIRED','需要三位玩家入座。');
+      if(room.players.size!==3)return fail('PLAYERS_REQUIRED','需要三位玩家入座。');
       if([...room.players].some(([w,p])=>!online(w,p)))return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
       if (type === 'start_game') {
         const unready = [...room.players.values()].some(p =>
@@ -590,7 +513,7 @@ class Tables {
       // Finished tables remain readable, but cannot start another round with
       // a vacancy or a disconnected player, even via a pending extension vote.
       if (data.action === 'continue_vote' && finished(room)) {
-        if (occupied(room) !== 3) return fail('PLAYERS_REQUIRED','座位未满，请返回准备区。');
+        if (room.players.size !== 3) return fail('PLAYERS_REQUIRED','座位未满，请返回准备区。');
         if ([...room.players].some(([socket,p]) => !online(socket,p))) return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
       }
       if(data.expectedRevision!==undefined && data.expectedRevision!==room.revision){this.broadcastState(room);return fail('STALE_STATE','牌局已更新，请按最新状态重试。');}

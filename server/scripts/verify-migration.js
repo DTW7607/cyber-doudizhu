@@ -11,13 +11,14 @@ async function verify(source) {
   const original = validate(JSON.parse(bytes));
   const presence = new Presence();
   const started = Date.now();
-  const s = await service({ snapshot: original, env: { TEST_BOT_MS: '600000' } });
+  const s = await service({ snapshot: original });
   try {
-    let released = 0, resumed = 0;
+    let released = 0, resumed = 0, vacated = 0;
     const tokens = new Map(original.identities.map(([token, user]) => [user.id, token]));
     for (const saved of original.rooms) {
       const expected = structuredClone(saved.state);
-      const missing = [];
+      const missing = [], legacy = (saved.bots || []).map(seat => seat.index);
+      vacated += legacy.length;
       for (const p of saved.players) {
         const client = await s.client();
         assert.ok((await client.call('identify', { identityToken: tokens.get(p.identityId) })).ok);
@@ -48,6 +49,18 @@ async function verify(source) {
         assert.equal(actual, undefined);
         continue;
       }
+      assert.equal(actual.bots, undefined);
+      if (saved.options?.mode === 'practice') assert.ok(actual.isPrivate);
+      if (expected && (saved.bots || expected._hasBots || saved.options?.mode === 'practice')) {
+        expected._hasBots = false;
+        expected._realPlayerCount = 3;
+        if (expected._options) {
+          delete expected._options.mode;
+          delete expected._options.difficulty;
+          if (actual.isPrivate) expected._options.isPrivate = true;
+        }
+      }
+      missing.push(...legacy);
       const voting = expected?.continueVoting;
       if (missing.some(index => voting?.votes?.[index] != null)) {
         for (const index of missing) {
@@ -58,7 +71,6 @@ async function verify(source) {
         if (expected.board) expected.board.continueVoting = structuredClone(voting);
       }
       assert.deepEqual(actual.state, expected);
-      assert.deepEqual(actual.bots || [], saved.bots || []);
     }
     const users = data => data.identities.map(([, u]) => u).sort((a, b) => a.id.localeCompare(b.id));
     const before = s.snapshot();
@@ -71,7 +83,7 @@ async function verify(source) {
     assert.ok(fs.readFileSync(source).equals(bytes));
     return { ok: true, version: original.version, identities: original.identities.length,
       rooms: after.rooms.length, closed: original.rooms.length - after.rooms.length,
-      released, resumed, checks: ['original untouched', 'live seats resumed', 'expired seats released',
+      released, resumed, vacated, checks: ['original untouched', 'live seats resumed', 'expired seats released',
         'hands, scores, history and turn unchanged', 'restart preserved game state'] };
   } finally {
     await s.close();

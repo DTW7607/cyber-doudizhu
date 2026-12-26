@@ -1,9 +1,15 @@
 // bots/doudizhu.js
 exports.name = 'doudizhu';
 
-const { rankVal, suggestions } = require('../public/js/ddz-rules');
+const { RANKS, rankGroups } = require('./lib/cards');
 const { botName } = require('./lib/bot-name');
 const ddz = require('../games/doudizhu');
+
+function rankVal(rank) {
+  if (rank === '小王') return 13;
+  if (rank === '大王') return 14;
+  return RANKS.indexOf(rank);
+}
 
 function countBombs(hand) {
   const m = new Map();
@@ -13,6 +19,63 @@ function countBombs(hand) {
   if (hand.some(c => c.id === 'SJ') && hand.some(c => c.id === 'BJ')) bombs++;
   return bombs;
 }
+
+// Lowest play that beats lastPlay, or null. Candidates are validated with the server's own
+// detectType/canBeat so the bot never proposes an illegal play (which would hang the room).
+function findBeat(hand, lastPlay) {
+  if (!lastPlay || !lastPlay.play) return null;
+  const tp = lastPlay.play;
+  const ok = (cards) => {
+    const t = ddz.detectType(cards);
+    return t && ddz.canBeat(t, tp) ? cards : null;
+  };
+  const sorted = [...hand].sort((a, b) => rankVal(a.rank) - rankVal(b.rank));
+  const groups = [...rankGroups(hand)].sort((a, b) => rankVal(a[0]) - rankVal(b[0]));
+  const byRank = new Map(groups);
+  const normal = groups.filter(([r]) => r !== '大王' && r !== '小王');
+  let found = null;
+
+  if (tp.type === 'single') {
+    for (const c of sorted) { if ((found = ok([c]))) return found; }
+  } else if (tp.type === 'pair') {
+    for (const [, cs] of normal) { if (cs.length >= 2 && (found = ok(cs.slice(0, 2)))) return found; }
+  } else if (tp.type === 'triple' || tp.type === 'triple_one' || tp.type === 'triple_two') {
+    for (const [r, cs] of normal) {
+      if (cs.length < 3) continue;
+      const tri = cs.slice(0, 3);
+      if (tp.type === 'triple') found = ok(tri);
+      else if (tp.type === 'triple_one') {
+        const k = sorted.find(c => c.rank !== r);
+        found = k && ok(tri.concat([k]));
+      } else {
+        const pr = normal.find(([r2, c2]) => r2 !== r && c2.length >= 2);
+        found = pr && ok(tri.concat(pr[1].slice(0, 2)));
+      }
+      if (found) return found;
+    }
+  } else if (tp.type === 'straight' || tp.type === 'consecutive_pairs' || tp.type === 'plane') {
+    const per = tp.type === 'straight' ? 1 : tp.type === 'consecutive_pairs' ? 2 : 3;
+    const len = tp.length;
+    // ranks 3..A (index 0..11) only; 2 and jokers cannot be part of a run
+    for (let start = 0; start + len <= 12; start++) {
+      const cards = [];
+      for (let i = start; i < start + len; i++) {
+        const cs = byRank.get(RANKS[i]);
+        if (!cs || cs.length < per) { cards.length = 0; break; }
+        cards.push(...cs.slice(0, per));
+      }
+      if (cards.length && (found = ok(cards))) return found;
+    }
+  }
+
+  // A bomb beats any non-bomb play; a bigger bomb beats a bomb; the rocket beats everything.
+  for (const [, cs] of groups) { if (cs.length === 4 && (found = ok(cs.slice()))) return found; }
+  const sj = hand.find(c => c.id === 'SJ');
+  const bj = hand.find(c => c.id === 'BJ');
+  if (sj && bj && tp.type !== 'rocket') return [sj, bj];
+  return null;
+}
+
 
 // Greedy decomposition of a hand into plays, lowest first: runs of pairs / singles, triples with a kicker,
 // pairs, singles. Bombs and the rocket are kept apart. Leading the lowest whole group sheds cards faster
@@ -221,7 +284,7 @@ exports.createBot = function(playerIndex) {
         if (tpPartner && !isBombPlay(tpPartner) && tpPartner.rank >= 6 && hand.length > 4) return { cards: [] };
       }
 
-      let beat = suggestions(hand, lastPlay.play)[0];
+      let beat = findBeat(hand, lastPlay);
       if (beat && diff === 'hard') {
         const bt = ddz.detectType(beat);
         if (isBombPlay(bt) && !isBombPlay(lastPlay.play)) {

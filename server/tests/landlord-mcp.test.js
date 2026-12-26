@@ -12,6 +12,7 @@ test('MCP ordinary player tools, identity, room and no hidden information',{time
   async function call(c,name,args={}){const r=await c.callTool({name,arguments:args});assert.ok(!r.isError,JSON.stringify(r));return JSON.parse(r.content[0].text)}
   const a=await client();const names=(await a.listTools()).tools.map(t=>t.name);for(const n of ['suggest_move','add_bot','get_canvas','draw'])assert.ok(!names.includes(n));
   const games=await call(a,'list_games');assert.deepEqual(games.map(x=>x.id),['doudizhu']);
+  assert.equal(games[0].hasBot, false);
   const room=await call(a,'create_room',{game:'doudizhu',name:'MCP-A'});assert.ok(room.roomId);assert.ok(!JSON.stringify(room).includes('identityToken'));
   const b=await client(),c=await client();await call(b,'join_room',{roomId:room.roomId,name:'MCP-B'});await call(c,'join_room',{roomId:room.roomId,name:'MCP-C'});
   const list=await call(a,'list_rooms');assert.equal(list.rooms[0].playerCount,3);assert.equal(list.rooms[0].canJoin,false);

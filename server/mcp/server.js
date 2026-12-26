@@ -23,7 +23,7 @@ if (process.argv.includes('--referee')) {
 // operations only. There is deliberately no strategy or bot-management tool.
 function listGames() {
   return [{ id:game.name, name:'斗地主', minPlayers:game.minPlayers,
-    maxPlayers:game.maxPlayers, hasBot:true, realtime:false }];
+    maxPlayers:game.maxPlayers, hasBot:false, realtime:false }];
 }
 
 // ---------- session (one WebSocket per process) ----------
@@ -255,7 +255,7 @@ tool('join_room', 'Join an existing room by room id (shown in the browser). 加�
 tool('set_option', 'Host only, before start: set a room option (e.g. key totalRounds, value 3). 设置房间选项。', { key: z.string(), value: z.any() }, roomAction('set_option', 'set_option', ({ key, value }) => ({ key, value })));
 tool('ready', 'Set ready explicitly or toggle if omitted. 准备或取消准备。', {ready:z.boolean().optional()}, roomAction('player_ready', 'ready', ({ ready }) => ({ ready })));
 
-tool('start_game', 'Host only: start the game (all humans ready, enough seats). 开始游戏。', {}, async () => {
+tool('start_game', 'Host only: start the game (all three players online and ready). 开始游戏。', {}, async () => {
   needRoom();
   const r = await sendAndWait('start_game', {}, 3000);
   if (!r.ok) throw new Error(r.error);

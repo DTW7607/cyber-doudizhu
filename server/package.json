@@ -1,7 +1,7 @@
 {
   "name": "gamenest-landlord",
-  "version": "2.4.0-landlord.1",
-  "description": "赛博斗地主，支持 AI 对战、好友桌、实时观战和普通玩家 MCP",
+  "version": "2.4.0-landlord.2",
+  "description": "赛博斗地主，三人牌桌与实时观战",
   "main": "server.js",
   "engines": {
     "node": ">=18"
@@ -18,7 +18,6 @@
   "pkg": {
     "assets": [
       "games/**/*",
-      "bots/**/*",
       "public/**/*",
       "lang/**/*",
       "node_modules/**/*"

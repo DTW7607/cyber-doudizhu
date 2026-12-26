@@ -1,5 +1,5 @@
 // Derived from games/doudizhu.js, GameNest contributors, Apache-2.0.
-// Shared by the table, built-in players and browser. The server still
+// Shared by the table and browser. The server still
 // validates every submitted card against the authoritative hand.
 (function () {
   'use strict';
