@@ -4,17 +4,11 @@
 // 斗地主 — Landlord card game with 叫抢 (rob bid) and 叫分 (score bid) modes
 
 var SUITS = ['s','h','c','d'];
-var RANKS = ['3','4','5','6','7','8','9','10','J','Q','K','A','2'];
+const { RANKS, rankVal, detectType, canBeat } = require('../public/js/ddz-rules');
 
 exports.name = 'doudizhu';
 exports.minPlayers = 3;
 exports.maxPlayers = 3;
-
-function rankVal(rank) {
-  if (rank === '小王') return 13;
-  if (rank === '大王') return 14;
-  return RANKS.indexOf(rank);
-}
 
 function createDeck() {
   var deck = [];
@@ -214,68 +208,6 @@ function voteToExtend(data, state, playerIndex) {
   }
   state.board = syncBoard(state);
   return null;
-}
-
-// ---- Card type detection ----
-
-function detectType(cards) {
-  if (!cards || cards.length === 0) return null;
-  var n = cards.length;
-  var rvals = cards.map(function(c) { return rankVal(c.rank); }).sort(function(a,b) { return a-b; });
-
-  if (n === 2 && cards.some(function(c) { return c.id === 'SJ'; }) && cards.some(function(c) { return c.id === 'BJ'; }))
-    return { type: 'rocket', rank: 15 };
-
-  if (n === 4 && rvals[0] === rvals[3])
-    return { type: 'bomb', rank: rvals[0] };
-
-  var countMap = Object.create(null);
-  for (var i = 0; i < rvals.length; i++) countMap[rvals[i]] = (countMap[rvals[i]] || 0) + 1;
-  var groups = { 1: [], 2: [], 3: [], 4: [] };
-  for (var r in countMap) groups[countMap[r]].push(parseInt(r));
-  for (var k in groups) groups[k].sort(function(a,b) { return a-b; });
-
-  if (n === 1) return { type: 'single', rank: rvals[0] };
-  if (n === 2 && rvals[0] === rvals[1]) return { type: 'pair', rank: rvals[0] };
-  if (groups[3].length === 1 && n === 3) return { type: 'triple', rank: groups[3][0] };
-  if (groups[3].length === 1 && n === 4) return { type: 'triple_one', rank: groups[3][0] };
-  if (groups[3].length === 1 && n === 5 && groups[2].length === 1) return { type: 'triple_two', rank: groups[3][0] };
-  if (n >= 5 && groups[1].length === n && isConsecutive(groups[1], n) && groups[1][n-1] < 12)
-    return { type: 'straight', rank: groups[1][0], length: n };
-  if (n >= 6 && n % 2 === 0 && groups[2].length === n/2 && isConsecutive(groups[2], n/2) && groups[2][n/2-1] < 12)
-    return { type: 'consecutive_pairs', rank: groups[2][0], length: n/2 };
-  if (n >= 6 && n % 3 === 0 && groups[3].length === n/3 && isConsecutive(groups[3], n/3) && groups[3][n/3-1] < 12)
-    return { type: 'plane', rank: groups[3][0], length: n/3 };
-  if (groups[3].length >= 2 && isConsecutive(groups[3], groups[3].length) && groups[3][groups[3].length-1] < 12) {
-    var triCount = groups[3].length;
-    var remaining = n - triCount * 3;
-    if (remaining === triCount) return { type: 'plane_wings_1', rank: groups[3][0], length: triCount };
-    if (remaining === triCount * 2 && groups[2].length === triCount && n === triCount * 5)
-      return { type: 'plane_wings_2', rank: groups[3][0], length: triCount };
-  }
-  if (groups[4].length === 1 && n === 6) return { type: 'four_two', rank: groups[4][0] };
-  if (groups[4].length === 1 && n === 8 && groups[2].length === 2) return { type: 'four_two_pairs', rank: groups[4][0] };
-  return null;
-}
-
-function isConsecutive(arr, len) {
-  for (var i = 0; i < len - 1; i++) {
-    if (arr[i + 1] - arr[i] !== 1) return false;
-  }
-  return true;
-}
-
-function canBeat(newPlay, lastPlay) {
-  if (!lastPlay) return true;
-  if (newPlay.type === 'rocket') return true;
-  if (newPlay.type === 'bomb') {
-    if (lastPlay.type === 'rocket') return false;
-    if (lastPlay.type === 'bomb') return newPlay.rank > lastPlay.rank;
-    return true;
-  }
-  if (newPlay.type !== lastPlay.type) return false;
-  if ((newPlay.length || 0) !== (lastPlay.length || 0)) return false;
-  return newPlay.rank > lastPlay.rank;
 }
 
 // ---- Handle Move ----
@@ -533,8 +465,8 @@ exports.getCurrentActor = function(state) { return state.currentPlayer; };
 
 // Hide other players' cards (and draw piles) from each client.
 const { maskView } = require('./lib/hidden');
-exports.playerView = function (state, playerIndex) {
-  var opts = { piles: state.phase === 'bidding' ? ['bottomCards'] : [] };
+exports.playerView = function (state, playerIndex, options = {}) {
+  var opts = { keepHiddenAfterWin: options.keepHiddenAfterWin, piles: state.phase === 'bidding' ? ['bottomCards'] : [] };
   var view = maskView(state, playerIndex, opts);
   if (view === state) return state;
   // Rebuild the derived board for old checkpoints and seat/vote changes too.

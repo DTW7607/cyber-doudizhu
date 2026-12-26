@@ -4,6 +4,7 @@
 // never start an empty game service over somebody's existing identities or hands.
 const fs = require('node:fs');
 const path = require('node:path');
+const { clearVote } = require('./seats');
 
 function validate(snapshot) {
   if (!snapshot || snapshot.version !== 1 || !Array.isArray(snapshot.identities) || !Array.isArray(snapshot.rooms)) {
@@ -27,6 +28,25 @@ function validate(snapshot) {
       if (!Number.isInteger(player.index) || player.index < 0 || player.index > 2 || seats.has(player.index) || !ids.has(player.identityId) || seated.has(player.identityId)) throw new Error('Invalid saved seat');
       seats.add(player.index); seated.add(player.identityId);
     }
+    if (room.autoStart !== undefined && typeof room.autoStart !== 'boolean') throw new Error('Invalid start mode');
+    if (room.opening !== undefined) {
+      const draft = room.opening;
+      if (!draft || typeof draft.token !== 'string' || !draft.token ||
+          !(draft.disconnectedAt === null || (Number.isFinite(draft.disconnectedAt) && draft.disconnectedAt >= 0)) ||
+          !room.autoStart || room.phase !== 'lobby' || room.state || room.players.length ||
+          room.readyPlayers?.length || room.bots?.length) throw new Error('Invalid saved empty table');
+    }
+    // Check legacy seats for collisions before migrating anything.
+    if (room.bots !== undefined) {
+      if (!Array.isArray(room.bots) || room.bots.length > 2) throw new Error('Invalid saved opponents');
+      for (const bot of room.bots) {
+        if (!bot || !Number.isInteger(bot.index) || bot.index < 0 || bot.index > 2 ||
+            seats.has(bot.index) || !['easy', 'normal', 'hard'].includes(bot.difficulty)) {
+          throw new Error('Invalid saved opponent');
+        }
+        seats.add(bot.index);
+      }
+    }
     if (room.phase === 'playing') {
       const s = room.state;
       if (!s || !Array.isArray(s.hands) || s.hands.length !== 3 || !s.hands.every(Array.isArray) || !Array.isArray(s.cumulativeScore) || s.cumulativeScore.length !== 3 || !s.cumulativeScore.every(Number.isFinite)) throw new Error('Invalid saved game');
@@ -35,6 +55,33 @@ function validate(snapshot) {
     }
   }
   return snapshot;
+}
+
+// Older v1 checkpoints could reserve seats without a connected participant.
+// Release those seats as ordinary vacancies. The round, hands, scores, and
+// reconnect rights of every actual occupant survive unchanged.
+function migrateTable(room) {
+  const state = room.state;
+  const options = [room.options, state?._options].filter(Boolean);
+  if (!room.bots && !state?._hasBots && !options.some(o => o.mode === 'practice' || o.difficulty !== undefined)) {
+    return false;
+  }
+  const occupied = new Set(room.players.map(p => p.index));
+  for (const index of [0, 1, 2]) if (!occupied.has(index)) clearVote(state, index);
+  room.readyPlayers = (room.readyPlayers || []).filter(index => occupied.has(index));
+  if (room.phase === 'ready' && !room.readyPlayers.length) room.phase = 'lobby';
+  if (options.some(o => o.mode === 'practice')) room.isPrivate = true;
+  for (const o of options) {
+    delete o.mode;
+    delete o.difficulty;
+    if (room.isPrivate) o.isPrivate = true;
+  }
+  delete room.bots;
+  if (state) {
+    state._realPlayerCount = 3;
+    state._hasBots = false;
+  }
+  return true;
 }
 
 class StateStore {
@@ -68,4 +115,4 @@ class StateStore {
   }
 }
 
-module.exports = { StateStore, validate };
+module.exports = { StateStore, validate, migrateTable };

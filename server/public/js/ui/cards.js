@@ -62,6 +62,10 @@
 
   window.CardUI = { render: render, group: group, isRed: isRed, SUIT_SYMBOL: SUIT_SYMBOL };
 
+  // Landlord measures and wraps the hand itself. No document-wide observer
+  // or animation-frame callback is needed for the legacy scroll indicator.
+  if (window.DDZHand) return;
+
   // Scroll-position bar under any horizontally scrolling hand, so phone players can
   // see there are more cards and where they are. Tap the bar to jump.
   var SCROLLERS = '.pc-layout-hand, .ek-hand-wrap';

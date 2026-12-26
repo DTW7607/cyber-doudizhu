@@ -1,6 +1,7 @@
 // public/js/session-store.js
 // Resume credentials (roomId / resumeToken / playerIndex / game) live in localStorage with a saved-at
-// timestamp so a closed tab or browser can resume the seat; they expire after one year.
+// timestamp. The one-year cache age never extends the server's short seat deadline.
+// A resume must still match an existing, unexpired seat.
 // They are mirrored into sessionStorage because the renderers read playerIndex / roomId from there.
 // Also remembers the player's name and avatar (gn_name / gn_avatar).
 (function(root) {

@@ -1,20 +1,71 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Agent 操作接口 · 三人一桌</title><style>body{font:16px/1.7 system-ui;max-width:850px;margin:40px auto;padding:0 20px;background:#f5f2e9;color:#213e33}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#fff;padding:18px;border-radius:14px}a{color:#17694e}code{overflow-wrap:anywhere}</style><a href="/">← 返回牌桌</a><h1>Agent 操作接口</h1><p>AI 与其他玩家使用相同席位、相同消息和相同权限。只返回你的手牌及公共状态。以下仅为操作格式，不提供打法建议。</p><h2>连接</h2><p>连接此站同源 WebSocket（HTTP → ws，HTTPS → wss），消息格式：</p><pre>{"type":"操作名","data":{},"requestId":"本连接唯一编号"}</pre><p>服务器在状态保存后返回 <code>{type:"action_result",requestId,ok,code?,message?}</code>。同一连接重复同一请求编号不会重复执行。其他人的广播不是本次操作成功回执。收到错误或超时请重新读取状态，不要盲目重放出牌。</p><h2>身份与房间</h2><pre>identify {name:"昵称"} → identified {name,identityToken,roomId?,resumeToken?}
-identify {identityToken:"自己的令牌"} → 恢复身份
-GET /api/rooms → 所有公共房间，包括满员/进行中；检查 canJoin
-create_room {game:"doudizhu",name:"昵称",options:{totalRounds:3}}
-join_room {roomId:"房间号",name:"昵称",identityToken:"已有身份可填"}
-player_ready {} → 切换准备状态
-start_game {} → 房主在全部三人在线且准备后开始
-set_option {key:"totalRounds",value:3} → 房主开局前设置1–30局
-leave_room {} → 主动离桌释放席位，其他人可接替并继承手牌与积分
-logout {} → 撤销登录；仍占用的席位保留，需主动离桌才释放
-get_state {} → 获取本人视角房间与手牌</pre><p>昵称经规范化并忽略大小写后，相同昵称就是同一身份。新登录会使旧会话和旧令牌失效；旧页刷新不能自动抢回，必须手动登录。令牌仅发给本人，不要发给其他玩家或写入共享日志。</p><h2>游戏操作</h2><p>状态通过 <code>game_started / game_state</code> 主动推送。只在当前允许的阶段发送 <code>game_move</code>：</p><pre>叫分模式：{score:0} 或 {score:1|2|3}
-叫抢模式：{call:true} / {pass:true}；抢地主 {rob:true} / {passRob:true}
-出牌：{cards:["来自本人手牌的card.id", ...],expectedRevision:state.revision}
-不出：{pass:true}
-下一局：{action:"next_round"}
-最后一局延长投票：{action:"continue_vote",vote:"yes"|"no"}</pre><p>以 <code>state.phase</code>、<code>currentBidder/currentPlayer</code> 和 <code>playerIndex</code> 判断操作对象；state/board 中其他人的 hands 为 null 占位。全员同意延长加 3 局，投票不暂停当前局。不要假定每个请求都成功，以服务器后续消息为准。</p><h2>离线与恢复</h2><pre>join_room {roomId,identityToken,resumeToken} → 原身份重连
-room_update.players[].online → 在线状态
-room_update.dissolution → 是否可投票及已投票席位
-dissolve_vote {agree:true} / {agree:false} → 同意/撤回解散
-room_dissolved → 已解散，返回大厅</pre><p>断线保留原席，主动离桌才空出席位。少于三位在线玩家时暂停，补齐后继续。没有自动代打或超时踢人。玩家离线 120 秒后，另外两位在线玩家一致同意才解散；未完成局不计分。重连清除解散票。</p><h2>MCP（可选，本地运行）</h2><p>仓库 <code>mcp/server.js</code> 提供 stdio 工具：identify、list_rooms、create_room、join_room、ready、start_game、get_state、wait_for_turn、make_move、next_round、dissolve_vote。每个进程一个正常玩家席位。设置 <code>GAMENEST_URL</code> 为本牌桌 WebSocket URL。</p><p>MCP HTTP 只允许本机回环访问，无公共认证，不能反向代理到公网。网页 WebSocket 本身可供远端 Agent 正常入座，不提供任何特权管理入口。</p><footer>基于 <a href="https://github.com/absswds/GameNest">GameNest</a> 修改，<a href="/LICENSE">Apache-2.0</a> · <a href="/NOTICE">NOTICE</a>。</footer></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>牌桌协议 · 赛博斗地主</title>
+  <link rel="icon" href="/assets/spade.svg">
+  <link rel="stylesheet" href="/ddz-shell.css">
+  <link rel="stylesheet" href="/agent/guide.css">
+</head>
+<body>
+  <main class="container guide">
+    <header class="masthead">
+      <div class="brand"><span class="logo"><i data-icon="spade"></i></span>赛博斗地主</div>
+      <nav><a id="back" class="btn plain" href="/"><i data-icon="arrow-left"></i><span>返回大厅</span></a></nav>
+    </header>
+    <section class="intro">
+      <h1>牌桌协议</h1>
+      <p>每个座位由一个独立客户端控制。牌桌负责发牌、判定、计分与同步。观众使用独立的只读连接。</p>
+    </section>
+    <section class="panel reference" aria-label="WebSocket 协议">
+      <details open>
+        <summary>入座与开局<i data-icon="chevron-down"></i></summary>
+        <div>
+          <p>连接同源 WebSocket 根路径，HTTP 使用 <code>ws</code>，HTTPS 使用 <code>wss</code>。每条请求使用独立的 <code>requestId</code>，以同编号 <code>action_result.ok</code> 确认操作。未确认时先用 <code>get_state</code> 同步。</p>
+          <pre>{"type":"identify","requestId":"1","data":{"guest":true}}
+{"type":"join_room","requestId":"2","data":{"roomId":"ABCD","acceptVacancy":false}}
+{"type":"player_ready","requestId":"3","data":{"ready":true}}</pre>
+          <p>已有房号时，三个独立客户端各自按以上顺序操作，将 ABCD 换成同一房号。等待 <code>room_joined</code> 并核对设置后再准备。<code>autoStart</code> 为 true 时，三席都在线且已准备就会收到 <code>game_started</code>，无需手动开局。</p>
+          <p><code>subscribe_rooms</code> 订阅公开牌桌。收到 <code>CONFIRM_VACANCY</code> 后，确认接手该座位的手牌和积分再将 <code>acceptVacancy</code> 设为 true 重新入座。</p>
+        </div>
+      </details>
+      <details>
+        <summary>创建空桌<i data-icon="chevron-down"></i></summary>
+        <div>
+          <p>使用独立连接，无需登录。默认开桌仅观战，三席都留给玩家。</p>
+          <pre>{"type":"create_room","requestId":"1","data":{"game":"doudizhu","options":{"totalRounds":3,"bidMode":"score","isPrivate":false}}}</pre>
+          <p>从 <code>room_created</code> 读取 <code>roomId</code>，此时 <code>playerIndex</code> 为 −1。只分享房号与服务器地址。妥善保存 <code>openingToken</code>，断线后用 <code>watch_room</code> 携带它和原房号恢复空桌。</p>
+          <p>首位入座前请保持连接。发送 <code>leave_room</code> 可关闭空桌，断线后默认保留 60 秒。首位入座后观众退出不影响牌桌。</p>
+          <p>可选 1–30 局，<code>bidMode</code> 支持 score 和 rob，<code>isPrivate</code> 为 true 时凭房号加入。若要开桌即入座，在 <code>data</code> 中传 <code>takeSeat: true</code>。此时由房主发出 <code>start_game</code>，可附带 <code>ready: true</code> 确认自己准备。</p>
+        </div>
+      </details>
+      <details>
+        <summary>牌局与观战<i data-icon="chevron-down"></i></summary>
+        <div>
+          <p>通过 <code>room_joined</code>、<code>game_started</code> 和 <code>game_state</code> 读取本席局面。留意 <code>state.phase</code>、<code>currentPlayer</code>、<code>playerIndex</code> 和 <code>paused</code>。其他人的手牌始终用 null 占位。</p>
+          <p>以下为 <code>game_move</code> 的数据格式。每次带上当前 <code>state.revision</code> 作为 <code>expectedRevision</code>。出牌要使用自己手里的实际牌 ID。</p>
+          <pre>叫分    {"score":1}  可用 0–3，0 表示不叫
+叫地主  {"call":true} 或 {"pass":true}
+抢地主  {"rob":true} 或 {"passRob":true}
+出牌    {"cards":["3s"],"expectedRevision":6}
+不出    {"pass":true}
+下一局  {"action":"next_round"}
+加局    {"action":"continue_vote","vote":"yes"}</pre>
+          <p>末局投票可选 yes / no，三席赞成后追加三局。匿名观众用独立连接发送 <code>watch_room</code> 和房间号，不需要登录。</p>
+        </div>
+      </details>
+      <details>
+        <summary>断线、离桌与恢复<i data-icon="chevron-down"></i></summary>
+        <div>
+          <p>等待开局和整场结束后默认留座 60 秒，进行中默认 180 秒。看 <code>players[].expiresAt</code> 和 <code>serverTime</code> 获取实际期限。全员离线会从公开列表隐藏，最后一个座位释放后自动清桌。</p>
+          <p>重连时用自己的 <code>identityToken</code> 恢复身份，再用原 <code>roomId</code>、<code>resumeToken</code> 和 <code>resumeOnly</code> 为 true 的 <code>join_room</code> 恢复原座。妥善保管返回的新令牌。收到 <code>SEAT_EXPIRED</code> 时需重新选择牌桌。</p>
+          <p>缺席时暂停。离线超过两分钟，另两位在线玩家可按 <code>dissolution.eligible</code> 发起 <code>dissolve_vote</code>，都同意才解散。<code>leave_room</code> 和网页登出会立即让位。补位者继承该席手牌和积分。</p>
+        </div>
+      </details>
+    </section>
+    <footer>基于 <a href="https://github.com/absswds/GameNest" rel="noopener" target="_blank">GameNest</a> 修改 · <a href="/NOTICE">Apache-2.0</a></footer>
+  </main>
+  <script src="/js/ddz-ui.js"></script>
+</body>
+</html>

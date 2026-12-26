@@ -1,90 +1,206 @@
-/* Anonymous public view: no identity/session storage and no player actions. */
+/* Spectators subscribe to public table state without opening a player session. */
 (function () {
   'use strict';
-  const $ = id => document.getElementById(id);
-  const node = (tag, cls, text) => { const el=document.createElement(tag);el.className=cls || '';if(text!=null)el.textContent=text;return el; };
-  let ws, retry, poll, heartbeat, disposed=false, roomId=new URLSearchParams(location.search).get('room') || '', sequence=0;
-  roomId=roomId.trim().toUpperCase();$('watchCode').value=roomId;
-  const status = text => { $('watchStatus').textContent=text; };
-  const name = (players,i) => players.find(p=>p.index===i)?.name || '空席';
-  const cardText = c => ({s:'♠',h:'♥',c:'♣',d:'♦'}[c.suit] || '') + c.rank;
-  function watch(id) {
-    if(!ws || ws.readyState!==1){status('正在连接，请稍候。');return;}
-    ws.send(JSON.stringify({type:'watch_room',data:{roomId:id},requestId:'watch-'+(++sequence)}));
+  const ui = window.DDZUI;
+  const { $, escape } = ui;
+  const board = window.gameRenderers.get('doudizhu');
+  const query = new URLSearchParams(location.search);
+  let roomId = ui.roomCode(query.get('room') || '');
+  let transport, mounted = false, current, seat = 0, result;
+  function reset() {
+    if (mounted) board.destroy();
+    mounted = false;
+    document.body.classList.remove('playing');
+    $('watchPlayers').replaceChildren();
+    $('watchStage').hidden = $('scoresBtn').hidden = $('watchSeat').hidden = true;
+    ui.syncClock();
   }
-  const renderer=Object.create(window.gameRenderers.get('doudizhu'));
-  let latest=null, mounted=false, perspective=0;
-  window._gnMoveBusy=true;
-  // Reuse the actual game renderer with two read-only rendering overrides.
-  renderer.renderHand=function(state,index){
-    const count=state.hands[index].length;
-    $('ddzHand').innerHTML='<div class="watch-hidden-hand" style="--n:'+Math.max(1,count)+'">'+Array.from({length:count},()=>window.CardUI.render(null,{size:'md',attrs:'aria-hidden="true"'})).join('')+'</div>';
-    $('ddzHand').setAttribute('aria-label','手牌已隐藏，剩余 '+count+' 张');
-    $('ddzSelectionStatus').textContent='手牌已隐藏 · 剩余 '+count+' 张';
-  };
-  renderer.renderActions=function(state){$('ddzActions').replaceChildren(node('span','watch-readonly',state.paused?'牌局暂停 · 等待玩家在线':'只读观战 · 无法参与出牌或投票'));};
-  function scores(){
-    if(!latest)return;
-    const box=$('watchScoresBody');box.replaceChildren();const players=latest.players || [],state=latest.state;
-    const list=node('ol');[0,1,2].sort((a,b)=>(state?.cumulativeScore?.[b]||0)-(state?.cumulativeScore?.[a]||0)).forEach(i=>list.append(node('li','',name(players,i)+' · '+(state?.cumulativeScore?.[i] || 0)+' 分')));box.append(list);
-    box.append(node('h3','','已完成对局'));const historyList=node('ol');
-    for(const r of (state?.roundHistory || []).slice(-30))historyList.append(node('li','',`第 ${r.round} 局 · ${r.multiplier} 倍 · ${r.deltas.map((n,i)=>name(players,i)+' '+(n>0?'+':'')+n).join(' / ')}`));
-    if(!historyList.children.length)historyList.append(node('li','','暂无已结算对局。'));box.append(historyList);
-  }
-  function render(m) {
-    const state=m.state, players=m.players || [];latest=m;
-    if(roomId!==m.roomId){mounted=false;renderer.dispose();}
-    roomId=m.roomId;$('watchCode').value=roomId;
-    history.replaceState(null,'','/watch.html?room='+encodeURIComponent(roomId));
-    document.body.classList.add('at-table');$('roomPanel').hidden=false;$('watchDirectory').hidden=true;
-    $('watchTitle').textContent='观战 · '+roomId;
-    status(state?.paused?'已连接 · 牌局暂停，等待三位玩家在线。':'已连接 · 实时观战，三家手牌均隐藏。');
-    $('watchSeat').replaceChildren();for(let i=0;i<3;i++){const option=node('option','',name(players,i)+' 视角');option.value=String(i);$('watchSeat').append(option);}$('watchSeat').value=String(perspective);
-    $('watchWaiting').hidden=!!state;$('gameStage').hidden=!state;
-    if(state){
-      if(!mounted){renderer.init($('boardArea'));mounted=true;}
-      window.gamePlayers=Array.from({length:3},(_,i)=>players.find(p=>p.index===i)||{name:'空席',vacant:true});
-      renderer.render(state,$('boardArea'),perspective,state.winner);
-      $('ddzVotePanel').replaceChildren();
-      $('ddzSelfSeat').querySelector('.ddz-seat-name').textContent='观战 · '+name(players,perspective);
-      const clock=document.querySelector('.ddz-turn-clock strong');if(clock)clock.textContent=name(players,state.currentPlayer);
-      const played=document.querySelector('.ddz-last-play>div');if(played && state.lastPlay?.player===perspective)played.textContent=name(players,perspective)+' 出牌';
-    }else{
-      if(mounted){renderer.dispose();mounted=false;$('boardArea').replaceChildren();}
-      const slots=$('waitingSlots');slots.replaceChildren();
-      for(let i=0;i<3;i++){const player=players.find(p=>p.index===i),seat=node('div','gn-wait-seat');seat.append(node('span','gn-wait-avatar',player?.avatar || '＋'),node('strong','',name(players,i)),node('span','gn-note',!player||player.vacant?'等待入座':!player.online?'离线 · 等待重连':player.ready?'已准备':'未准备'));slots.append(seat);}
+  function lobby(message) {
+    ui.close();
+    reset();
+    $('watchRoom').hidden = true;
+    $('watchLobby').hidden = false;
+    document.title = '观战 · 赛博斗地主';
+    const currentId = roomId;
+    ui.clearOpening(roomId);
+    $('watchCopyStatus').replaceChildren();
+    current = null;
+    roomId = '';
+    seat = 0;
+    if (location.search) history.replaceState(null, '', '/watch.html');
+    const ended = result?.roomId && result.roomId === currentId;
+    $('watchSummary').hidden = !ended;
+    if (ended) {
+      $('summaryTitle').textContent = '牌桌 ' + result.roomId + ' · 最终积分';
+      $('summaryScores').textContent = result.players.map(p => p.name + ' ' + ui.signed(result.state.cumulativeScore[p.index])).join('　');
     }
-    if(!$('watchScores').hidden)scores();
+    ui.notice(message);
+    if (transport?.live) transport.request('subscribe_rooms').catch(failed);
   }
-  function showDirectory(){roomId='';latest=null;mounted=false;renderer.dispose();$('boardArea').replaceChildren();$('roomPanel').hidden=true;$('watchDirectory').hidden=false;document.body.classList.remove('at-table');}
-  $('watchSeat').onchange=()=>{perspective=Number($('watchSeat').value);if(latest)render(latest);};
-  $('watchScoresBtn').onclick=()=>{scores();$('watchScores').hidden=false;$('watchCloseScores').focus();};
-  $('watchCloseScores').onclick=()=>{$('watchScores').hidden=true;$('watchScoresBtn').focus();};
-  document.addEventListener('keydown',e=>{if(e.key==='Escape')$('watchCloseScores').click();});
-  async function directory(){
-    if(roomId)return;
-    try{const response=await fetch('/api/rooms',{cache:'no-store'});if(!response.ok)throw Error();const data=await response.json();if(roomId)return;const list=$('watchRooms');list.replaceChildren();
-      for(const room of data.rooms || []){const a=node('a','btn btn-outline',`牌桌 ${room.roomId} · ${room.playerCount}/3 人`);a.href='/watch.html?room='+encodeURIComponent(room.roomId);list.append(a);}
-      if(!list.children.length)list.append(node('p','gn-note','暂无公开牌桌，也可输入朋友提供的房间号。'));
-    }catch(_){status('牌桌列表暂时无法加载，请输入房间号或稍后刷新。');}
+  function failed(error) {
+    if (error.code === 'OFFLINE') return;
+    lobby(error.code === 'ROOM_NOT_FOUND' ? '牌桌已关闭或房间号有误。' : error.message);
   }
-  function connect(){
-    if(disposed)return;
-    ws=new WebSocket((location.protocol==='https:'?'wss:':'ws:')+'//'+location.host);
-    ws.onopen=()=>{status('已连接，请选择牌桌。');if(roomId)watch(roomId);};
-    ws.onmessage=event=>{let m;try{m=JSON.parse(event.data);}catch(_){return;}
-      if(m.type==='error'){status(m.message || '无法观战。');if(m.code==='ROOM_NOT_FOUND'){showDirectory();directory();}return;}
-      if(m.type==='room_dissolved'){showDirectory();history.replaceState(null,'','/watch.html');status('牌桌已关闭，请选择其他牌桌。');directory();return;}
-      if(m.spectator && m.roomId)render(m);
+  function renderWaiting(m) {
+    const count = m.players.length;
+    const absent = m.players.filter(p => !p.online).length;
+    const unready = m.players.filter(p => !p.ready && (m.autoStart || !p.isHost)).length;
+    $('watchWaiting').hidden = false;
+    $('watchWaitTitle').textContent = absent ? '等待重连' : count < 3 ? '等待入座' : unready ? '等待准备' : '等待开局';
+    $('watchCount').textContent = count + ' / 3 人';
+    $('watchNumber').textContent = roomId;
+    $('watchOptions').textContent = [m.isPrivate ? '隐藏' : '公开', ui.bids[m.options.bidMode], m.options.totalRounds + ' 局'].join(' · ');
+    $('watchInvite').hidden = $('watchCopy').hidden = count === 3;
+    $('copyWatchLink').hidden = count !== 3;
+    if (count === 3) $('watchCopyStatus').replaceChildren();
+    ui.waiting($('watchPlayers'), m.players, -1, m.autoStart);
+    $('watchWaitText').textContent = absent ? '正在等待离线玩家重连。'
+      : m.autoStart ? (count === 3 ? `还差 ${unready} 位玩家准备，即可自动开局。` : '三位玩家准备后自动开局。')
+      : count < 3 ? '等待玩家入座，开局后自动进入观战。' : unready ? '等待其余玩家准备。' : '等待房主开始对局。';
+    const policy = $('watchPolicy');
+    if (m.emptyExpiresAt) {
+      policy.innerHTML = `开桌者已离线，空桌将在 <time data-expire="${Number(m.emptyExpiresAt)}"></time> 后关闭。`;
+    } else {
+      policy.textContent = m.canCloseEmpty ? '首位玩家入座前，请保持此页打开。'
+        : '你正在观战，不占座位。退出不会影响玩家。';
+    }
+  }
+
+  function render(m, perspectiveOnly = false) {
+    // External clients can leave immediately after the final move. Keep
+    // the last public scores on this page even after the service frees the table.
+    if (m.state?.phase === 'over') {
+      if (!result || m.players.every(p => !p.vacant)) result = {roomId, players:m.players, state:m.state};
+    } else if (m.state || result?.roomId !== roomId) result = null;
+    current = m;
+    $('watchLobby').hidden = true;
+    $('watchRoom').hidden = false;
+    const title = '观战 ' + roomId;
+    const playing = !!m.state && m.phase === 'playing';
+    $('watchTitle').textContent = playing ? title : '仅观战';
+    if (!m.canCloseEmpty) {
+      ui.clearOpening(roomId);
+      if ($('closeOpening')?.closest('dialog[open]')) ui.close();
+    }
+    const exitText = m.canCloseEmpty ? '关闭空桌' : '退出观战';
+    $('watchBack').setAttribute('aria-label', exitText);
+    $('watchBack').querySelector('span').textContent = exitText;
+    document.title = title + ' · 赛博斗地主';
+    $('watchStatus').textContent = '已连接';
+    if (!playing) {
+      if (mounted) reset();
+      renderWaiting(m);
+    } else {
+      if (!mounted) {
+        ui.close();
+        $('watchPlayers').replaceChildren();
+        $('watchWaiting').hidden = true;
+        $('watchStage').hidden = $('scoresBtn').hidden = $('watchSeat').hidden = false;
+        document.body.classList.add('playing');
+        board.init($('boardArea'), { watching: true });
+        mounted = true;
+      }
+      const choices = m.players.map(p => `<option value="${p.index}">${escape(p.name)}视角</option>`).join('');
+      if ($('watchSeat')._choices !== choices) {
+        $('watchSeat').innerHTML = $('watchSeat')._choices = choices;
+        $('watchSeat').value = String(seat);
+      }
+      board.render(m.state, $('boardArea'), seat, m);
+      if (!perspectiveOnly) ui.refreshRecords(m.players, m.state);
+    }
+    if (!perspectiveOnly) ui.syncClock(m.serverTime);
+  }
+  function receive(m) {
+    if (m.type === 'room_list') {
+      if (!roomId) ui.directory(m.rooms, true);
+    } else if (m.type === 'room_dissolved') lobby(m.message || '牌桌已关闭。');
+    else if (m.type === 'error') failed(m);
+    else if (m.roomId === roomId && m.spectator) render(m);
+  }
+  function subscribe() {
+    $('watchBtn').disabled = $('refreshRooms').disabled = false;
+    ui.network(true);
+    if (roomId) transport.request('watch_room', {roomId, openingToken:ui.openingFor(roomId)}).catch(failed);
+    else transport.request('subscribe_rooms').catch(failed);
+  }
+  function offline() {
+    $('watchBtn').disabled = $('refreshRooms').disabled = true;
+    $('watchStatus').textContent = '重连中';
+    ui.network(false, transport.retry);
+  }
+
+  $('summaryRecords').onclick = () => { if (result) ui.records(result.players, result.state); };
+  $('copyWatchLink').onclick = async () => {
+    if (!current) return;
+    const status = $('watchCopyStatus');
+    if (await ui.copy(location.origin + '/watch.html?room=' + encodeURIComponent(roomId), status)) {
+      status.replaceChildren();
+      ui.toast(ui.isLocal() ? '已复制本机观战链接' : '已复制观战链接');
+    }
+  };
+  $('watchInvite').onclick = () => { if (current) ui.invite(current, true); };
+  $('watchCopy').onclick = async () => {
+    if (!current) return;
+    const server = location.origin.replace(/^http/, 'ws');
+    const details = [
+      '房间号 ' + roomId,
+      'WebSocket ' + server,
+      '入座链接 ' + location.origin + '/?room=' + encodeURIComponent(roomId),
+      '牌桌协议 ' + location.origin + '/agent/',
+      ui.bids[current.options.bidMode] + ' · ' + current.options.totalRounds + ' 局',
+      current.autoStart ? '请分别入座并准备，三位玩家准备后自动开局。' : '入座并准备后，等待房主开局。',
+    ];
+    const status = $('watchCopyStatus');
+    if (await ui.copy(details.join('\n'), status)) {
+      status.replaceChildren();
+      ui.toast(ui.isLocal() ? '已复制接入信息，仅限本机使用' : '已复制房间号、服务器地址和入座链接');
+    }
+  };
+  $('watchBack').onclick = () => {
+    if (!current?.canCloseEmpty) return location.assign('/watch.html');
+    ui.sheet('关闭空桌？', `<p>现在还没有玩家入座。关闭后，房间号 ${escape(roomId)} 将失效。</p>
+      <button class="btn block destructive" id="closeOpening">关闭空桌</button>
+      <button class="btn block plain" data-close>继续等待</button>`);
+    const button = $('closeOpening');
+    button.onclick = async () => {
+      if (!current?.canCloseEmpty || button.disabled) return;
+      button.disabled = true;
+      try {
+        await transport.request('leave_room');
+        lobby(current?.canCloseEmpty ? '空桌已关闭。' : '已退出观战。');
+      } catch (error) {
+        button.disabled = false;
+        ui.showError(error.message);
+      }
     };
-    ws.onerror=()=>{};
-    ws.onclose=()=>{status('连接中断，正在恢复观战；当前画面可能已过期。');if(!disposed)retry=setTimeout(connect,1000);};
+  };
+  $('watchSeat').onchange = () => { seat = Number($('watchSeat').value); if (current) render(current, true); };
+  $('scoresBtn').onclick = () => {
+    ui.records(current.players, current.state);
+  };
+  $('watchForm').onsubmit = e => {
+    e.preventDefault();
+    const code = ui.roomCode($('watchCode').value);
+    if (!code) return ui.notice('请输入有效的房间号。');
+    roomId = code;
+    history.replaceState(null, '', '/watch.html?room=' + encodeURIComponent(code));
+    subscribe();
+  };
+  $('refreshRooms').onclick = () => transport.request('subscribe_rooms').then(() => ui.toast('已刷新牌桌')).catch(failed);
+  window.GNDisposeWatch = () => {
+    transport.dispose();
+    reset();
+    ui.dispose();
+  };
+
+  if (roomId) {
+    $('watchLobby').hidden = true;
+    $('watchRoom').hidden = false;
+    $('watchWaiting').hidden = true;
+    $('watchTitle').textContent = '观战 ' + roomId;
   }
-  $('watchForm').onsubmit=e=>{e.preventDefault();const id=$('watchCode').value.trim().toUpperCase();if(id)watch(id);};
-  heartbeat=setInterval(()=>{if(ws?.readyState===1)ws.send(JSON.stringify({type:'ping'}));},10000);
-  poll=setInterval(directory,5000);
-  window.GNDisposeWatch=()=>{disposed=true;renderer.dispose();clearTimeout(retry);clearInterval(poll);clearInterval(heartbeat);if(ws){ws.onclose=null;ws.close();}};
-  window.addEventListener('pagehide',window.GNDisposeWatch);
-  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
-  connect();directory();
+  $('watchBtn').disabled = $('refreshRooms').disabled = true;
+  if (query.has('room') && !roomId) ui.notice('房间号无效，请核对后重试。');
+  transport = new TableConnection({ open:subscribe, down:offline, message:receive });
+  transport.connect();
 })();

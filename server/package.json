@@ -1,7 +1,7 @@
 {
   "name": "gamenest-landlord",
-  "version": "2.3.0-landlord.4",
-  "description": "三人斗地主：持久牌桌、单会话身份、横屏触控与普通玩家 MCP",
+  "version": "2.4.0-landlord.3",
+  "description": "赛博斗地主，三人牌桌与实时观战",
   "main": "server.js",
   "engines": {
     "node": ">=18"
@@ -18,7 +18,6 @@
   "pkg": {
     "assets": [
       "games/**/*",
-      "bots/**/*",
       "public/**/*",
       "lang/**/*",
       "node_modules/**/*"

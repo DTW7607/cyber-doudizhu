@@ -1,0 +1,20 @@
+.guide { max-width: 828px }
+.intro { padding: 26px 0 28px }
+.intro h1 { margin-bottom: 10px }
+.guide p { color: var(--muted); line-height: 1.7 }
+.reference { padding-inline: clamp(16px, 4vw, 34px) }
+.reference p { font-size: .9375rem }
+.guide code, .guide pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink); overflow-wrap: anywhere; font-size: .875rem }
+.guide code { border-radius: 6px; padding: 2px 5px; background: var(--control) }
+.guide pre { margin: 12px 0 0; white-space: pre-wrap; background: var(--bg); padding: 16px; border-radius: 13px; line-height: 1.55 }
+.reference details + details { border-top: 1px solid var(--line) }
+.reference summary { min-height: 62px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; font-weight: 590; list-style: none }
+.reference summary::-webkit-details-marker { display: none }
+.reference summary .icon { color: var(--muted) }
+.reference details[open] .icon { transform: rotate(180deg) }
+.reference details div { padding: 0 0 20px }
+.reference div > * + * { margin-top: 12px }
+@media (max-width: 560px) {
+  .guide .masthead .btn { padding-inline: 3px; font-size: .875rem }
+  .guide .intro { padding-top: 12px }
+}

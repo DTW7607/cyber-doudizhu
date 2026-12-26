@@ -22,14 +22,26 @@ app.use((req,res,next)=>{res.set('X-Content-Type-Options','nosniff');next();});
 app.get('/api/health', (req,res)=>res.status(tables.failed || stopping ? 503 : 200).set('Cache-Control','no-store').json({ok:!tables.failed && !stopping,release}));
 app.get('/api/users', (req,res)=>res.status(404).set('Cache-Control','no-store').json({error:'not_found'}));
 app.use('/api/debug',(req,res)=>res.status(404).json({error:'not_found'}));
+app.use(['/api/rooms', '/api/room-exists'], (req, res, next) => {
+  tables.sweep();
+  if (tables.failed || stopping) return res.sendStatus(503);
+  next();
+});
 app.get('/api/rooms',(req,res)=>res.set('Cache-Control','no-store').json({rooms:tables.list()}));
 app.get('/api/room-exists/:roomId',(req,res)=>res.set('Cache-Control','no-store').json({exists:tables.rooms.has(req.params.roomId.toUpperCase())}));
 function shareUrl(req) {
   const room=typeof req.query.room==='string'?req.query.room.trim().toUpperCase():'';
   if(!/^[A-Z0-9]{1,8}$/.test(room))return null;
-  const host=/^[A-Za-z0-9.-]+(:\d{1,5})?$/.test(req.get('host')||'')?req.get('host'):'localhost:'+activePort;
-  return `${req.protocol}://${host}/?room=${encodeURIComponent(room)}`;
+  const authority = req.get('host') || '';
+  const host = /^(?:[A-Za-z0-9.-]+|\[[a-f0-9:.]+\])(:\d{1,5})?$/i.test(authority)
+    ? authority : 'localhost:' + activePort;
+  // TLS can terminate at a reverse proxy. Accept only the external HTTPS
+  // scheme for display here, without trusting forwarded hosts or client IPs.
+  const forwarded = req.get('x-forwarded-proto')?.split(',')[0].trim().toLowerCase();
+  const scheme = forwarded === 'https' ? 'https' : req.protocol;
+  return `${scheme}://${host}/?room=${encodeURIComponent(room)}`;
 }
+app.use(['/api/share-url', '/qr'], (req,res,next) => { res.set('Cache-Control','no-store'); next(); });
 app.get('/api/share-url',(req,res)=>{const url=shareUrl(req);if(!url)return res.status(400).json({error:'missing room'});res.json({url});});
 app.get('/qr',async(req,res)=>{
   const url=shareUrl(req);if(!url)return res.status(400).send('missing room');
@@ -42,30 +54,38 @@ app.use((req,res)=>res.status(404).json({error:'not_found'}));
 wss.on('connection',ws=>{
   if(stopping){ws.close(1012,'service restarting');return;}
   ws.alive=true;ws.on('pong',()=>{ws.alive=true;});ws.on('error',()=>{});
-  let tokens=40,last=Date.now(),dropped=0;
+  // Pace the reader instead of silently losing a move and its receipt.
+  // The socket can still deliver a few frames already in the same TCP chunk.
+  const burst = 40, refillMs = 100;
+  let tokens = burst, last = performance.now(), resume;
   ws.on('message',raw=>{
-    if(stopping)return;
-    const now=Date.now();tokens=Math.min(40,tokens+(now-last)*0.01);last=now;
-    if(tokens<1){if(++dropped>40)ws.close(1008,'rate limit');return;}tokens--;dropped=0;
+    if (stopping || ws.readyState !== ws.OPEN) return;
+    const now = performance.now();
+    tokens = Math.min(burst, tokens + (now - last) / refillMs) - 1;
+    last = now;
+    if (tokens < -10) return ws.close(1008, 'rate limit');
+    if (tokens < 1) {
+      ws.pause();
+      clearTimeout(resume);
+      resume = setTimeout(() => ws.resume(), Math.ceil((1 - tokens) * refillMs));
+      resume.unref();
+    }
     let msg;try{msg=JSON.parse(raw.toString());}catch(_){return;}
     tables.dispatch(ws,msg);
   });
-  ws.on('close',()=>tables.disconnect(ws));
+  ws.on('close',()=>{clearTimeout(resume);tables.disconnect(ws);});
 });
 wss.on('error',e=>console.error('[websocket]',e.message));
 const heartbeat=setInterval(()=>{
   for(const ws of wss.clients){if(!ws.alive){ws.terminate();continue;}ws.alive=false;try{ws.ping();}catch(_){}}
 },15000);
 heartbeat.unref();
-const presence=setInterval(()=>{
-  for(const room of tables.rooms.values()){
-    const eligible=tables.dissolution(room).eligible;
-    if(eligible!==room.lastEligible){room.lastEligible=eligible;tables.broadcast(room);}
-  }
-},5000);
+const presence = setInterval(() => tables.sweep(), 500);
 presence.unref();
 function shutdown(code=0){
   if(stopping)return;stopping=true;clearInterval(heartbeat);clearInterval(presence);
+  if (!tables.failed) tables.suspend();
+  if (tables.failed) code = 1;
   server.close(()=>process.exit(code));
   for(const ws of wss.clients)try{ws.close(1012,'service restarting');}catch(_){}
   setTimeout(()=>{for(const ws of wss.clients)ws.terminate();process.exit(code);},1500).unref();

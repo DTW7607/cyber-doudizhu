@@ -2,16 +2,31 @@
 // GameNest landlord-only runtime. Upstream license and attribution: LICENSE/NOTICE.
 const crypto = require('node:crypto');
 const game = require('../games/doudizhu');
-const { maskView } = require('../games/lib/hidden');
+const match = require('./match');
+const { vacant, seats, directoryEntry, clearVote } = require('./seats');
 const zh = require('../lang/server-zh');
-const { StateStore } = require('./state-store');
+const { StateStore, migrateTable } = require('./state-store');
+const { Presence, finished, online } = require('./presence');
 const normalizeName = v => typeof v === 'string' ? v.normalize('NFKC').replace(/\s+/gu, ' ').trim() : '';
 const nameKey = v => normalizeName(v).toLowerCase();
 const freshToken = () => crypto.randomBytes(32).toString('base64url');
-const finished = r => r.state && (r.state.winner != null || r.state.phase === 'over');
-const online = (ws, p) => ws.readyState === 1 && !ws.revoked && !p.disconnectedAt;
 const validName = n => n && [...n].length <= 16 && !/[<>\u0000-\u001f\u007f\p{Cf}]/u.test(n);
 const mutationTypes = new Set(['identify','logout','create_room','join_room','set_name','set_avatar','player_ready','start_game','set_option','set_private','game_move','leave_room','dissolve_vote','return_to_room','game_restart']);
+
+// A table is independent of its occupants. Validate before creating an
+// identity, so a failed request can never claim a seat or rotate a login.
+function tableOptions(data) {
+  const input = data.options ?? {};
+  const totalRounds = input.totalRounds ?? input.maxRounds ?? 3;
+  const bidMode = input.bidMode === undefined ? 'score' : input.bidMode;
+  if ((data.takeSeat !== undefined && typeof data.takeSeat !== 'boolean') ||
+      typeof input !== 'object' || Array.isArray(input) ||
+      input.mode !== undefined || input.difficulty !== undefined ||
+      !Number.isInteger(totalRounds) || totalRounds < 1 || totalRounds > 30 ||
+      !['score','rob'].includes(bidMode) ||
+      (input.isPrivate !== undefined && typeof input.isPrivate !== 'boolean')) return null;
+  return { totalRounds, bidMode, playTimeLimit:0, ...(input.isPrivate ? {isPrivate:true} : {}) };
+}
 
 class Tables {
   constructor(file, sockets, onFailure) {
@@ -23,34 +38,52 @@ class Tables {
     this.byName = new Map();
     this.effects = null;
     this.failed = false;
-    this.offlineVoteMs = process.env.NODE_ENV === 'test' ? Number(process.env.TEST_OFFLINE_VOTE_MS || 120000) : 120000;
+    this.presence = new Presence();
+    this.disconnectedRooms = new Set();
+    const now = Date.now();
     const saved = this.store.load();
-    // Older releases retained empty playing tables. Remove only genuinely vacant
-    // tables; disconnected occupants still have saved seats and must survive.
-    const occupiedRooms = saved.rooms.filter(room => room.players.length > 0);
-    if (occupiedRooms.length !== saved.rooms.length) {
-      saved.rooms = occupiedRooms;
-      this.store.save(saved); // Preserve every occupied table and identity verbatim.
-    }
+    let changed = false;
+    saved.rooms = saved.rooms.filter(room => {
+      if (migrateTable(room)) changed = true;
+      for (const player of room.players) {
+        const at = this.presence.restore(player.disconnectedAt, now);
+        if (at !== player.disconnectedAt) changed = true;
+        player.disconnectedAt = at;
+      }
+      // Only a deliberately opened, never occupied table can survive at 0/3.
+      if (room.opening) {
+        const at = this.presence.restore(room.opening.disconnectedAt, now);
+        if (at !== room.opening.disconnectedAt) changed = true;
+        room.opening.disconnectedAt = at;
+        return true;
+      }
+      if (!room.players.length) changed = true;
+      return room.players.length > 0;
+    });
     // Keep unknown top-level fields so version-1 snapshots can be extended safely.
     this.extra = Object.fromEntries(Object.entries(saved).filter(([k]) => !['version','identities','rooms'].includes(k)));
     for (const [token, identity] of saved.identities) { this.identities.set(token, identity); this.byName.set(nameKey(identity.name), identity); }
     for (const savedRoom of saved.rooms) {
       const room = { ...savedRoom, options: savedRoom.options || {}, revision: savedRoom.revision || 0,
-        players: new Map(), readyPlayers: new Set(savedRoom.readyPlayers || []), votes: new Set(), host: null };
+        players: new Map(), readyPlayers: new Set(savedRoom.readyPlayers || []), votes: new Set(), host: null, opener: null };
       for (const p of savedRoom.players) {
         const disconnected = { readyState: 3 };
-        const info = { ...p, disconnectedAt: Date.now() };
+        const info = { ...p };
         room.players.set(disconnected, info);
         if (p.index === savedRoom.hostIndex) room.host = disconnected;
       }
       this.rooms.set(room.id, room);
+      this.disconnectedRooms.add(room);
     }
+    // Drop expired seats before the first HTTP request or identity lookup.
+    this.sweep(now);
+    if (changed && !this.failed) this.store.save(this.snapshot());
   }
   snapshot() {
     return { ...this.extra, version: 1, identities: [...this.identities], rooms: [...this.rooms.values()].map(r => ({
       id: r.id, game: 'doudizhu', maxPlayers: 3, lang: r.lang || 'zh', phase: r.phase,
       state: r.state, options: r.options, isPrivate: !!r.isPrivate, createdAt: r.createdAt,
+      ...(r.autoStart ? {autoStart:true} : {}), opening: r.opening,
       revision: r.revision, readyPlayers: [...r.readyPlayers], hostIndex: r.players.get(r.host)?.index,
       players: [...r.players.values()].map(p => ({ name: p.name, identityId: p.identityId, index: p.index,
         avatar: p.avatar, resumeToken: p.resumeToken, disconnectedAt: p.disconnectedAt }))
@@ -83,49 +116,88 @@ class Tables {
     ws.lastActionError = { code, message: message || zh[code] || code };
     this.send(ws, { type: 'error', ...ws.lastActionError, ...(requestId ? { requestId } : {}) });
   }
-  paused(room) { return room.phase === 'playing' && [...room.players].filter(([ws,p]) => online(ws,p)).length < 3; }
-  dissolution(room) {
-    const off = [], on = [];
-    for (const [ws,p] of room.players) {
-      if (online(ws,p)) on.push(p.index);
-      else if (p.disconnectedAt && Date.now() - p.disconnectedAt >= this.offlineVoteMs) off.push(p.index);
-    }
-    return { eligible: room.players.size === 3 && on.length === 2 && off.length === 1, votes: [...room.votes], offlineSeats: off };
+  paused(room) {
+    return room.phase === 'playing' && !finished(room) &&
+      (room.players.size < 3 || [...room.players].some(([ws, p]) => !online(ws, p)));
   }
+  dissolution(room) { return this.presence.dissolution(room); }
+
+  // The timer and entry points share the exact same transition. Checking at
+  // entry prevents a reconnect just after expiry from racing a delayed timer.
+  sweep(now = Date.now()) {
+    if (this.failed || !this.disconnectedRooms.size) return;
+    const expired = new Map();
+    for (const room of this.disconnectedRooms) {
+      if (room.opening) {
+        const deadline = this.presence.deadline(room, room.opening);
+        if (deadline == null) this.disconnectedRooms.delete(room);
+        else if (now >= deadline) expired.set(room, []);
+        continue;
+      }
+      let disconnected = false;
+      for (const [ws, p] of room.players) {
+        if (p.disconnectedAt == null) continue;
+        disconnected = true;
+        if (now < this.presence.deadline(room, p)) continue;
+        if (!expired.has(room)) expired.set(room, []);
+        expired.get(room).push(ws);
+      }
+      if (!disconnected) this.disconnectedRooms.delete(room);
+      if (expired.has(room)) continue;
+      const eligible = this.presence.dissolution(room, now).eligible;
+      if (eligible !== !!room.lastEligible) {
+        room.lastEligible = eligible;
+        this.broadcast(room);
+      }
+    }
+    if (!expired.size) return;
+    this.transaction(() => {
+      for (const [room, sockets] of expired) {
+        if (room.opening) {
+          this.closeRoom(room, 'expired', '开桌者已离线，空桌已自动关闭。');
+          continue;
+        }
+        // Evict a whole batch before publishing. Watchers must never see an
+        // intermediate table with an already expired seat still occupied.
+        for (const ws of sockets) this.vacate(ws, room);
+        this.afterDeparture(room, 'expired');
+      }
+    });
+  }
+
+  publishDirectory() {
+    const subscribers = [...this.sockets].filter(ws => ws.directory && !ws.revoked && !ws.roomId && !ws.watchRoomId);
+    if (!subscribers.length) return;
+    const rooms = this.list();
+    for (const ws of subscribers) this.send(ws, { type: 'room_list', rooms });
+  }
+
   players(room) {
-    return Array.from({length:3}, (_,index) => {
-      const entry = [...room.players].find(([,p]) => p.index === index);
-      if (!entry) return { index, name: '空位', vacant: true, isBot: false, isHost: false, ready: false, connected: false, online: false, avatar: '', score: room.state?.cumulativeScore?.[index] || 0 };
-      const [ws,p] = entry;
-      return { index, name: p.name, vacant: false, isBot: false, isHost: room.host === ws, ready: room.readyPlayers.has(index),
-        connected: online(ws,p), online: online(ws,p), avatar: p.avatar || '😊', disconnectedAt: p.disconnectedAt || null, score: room.state?.cumulativeScore?.[index] || 0 };
-    }).filter(p => room.phase === 'playing' || !p.vacant);
+    return seats(room, this.presence).filter(p => room.phase === 'playing' || !p.vacant);
   }
   view(room, index) {
     if (!room.state) return null;
-    const view = game.playerView({ ...room.state, board: game.syncBoard(room.state) }, index);
+    const view = game.playerView(room.state, index, { keepHiddenAfterWin: true });
     const paused = this.paused(room);
     return { ...view, revision: room.revision, paused, pauseReason: paused ? '等待三位玩家入座并在线' : null,
       board: view.board ? { ...view.board, paused } : view.board };
   }
   roomMessage(room, extra = {}) {
     return { players: this.players(room), phase: room.phase, options: room.options, isPrivate: !!room.isPrivate,
-      paused: this.paused(room), dissolution: this.dissolution(room), ...extra };
+      autoStart: !!room.autoStart,
+      emptyExpiresAt: room.opening ? this.presence.deadline(room, room.opening) : null,
+      paused: this.paused(room), dissolution: this.dissolution(room), serverTime: Date.now(),
+      reconnectGraceMs: this.presence.grace(room), ...extra };
   }
   spectatorView(room) {
     if (room.phase !== 'playing' || !room.state) return null;
-    // Only publish the explicit public board schema, never the internal state.
-    // Keep every hand hidden even during settlement or after the match ends.
-    return { ...maskView(game.syncBoard(room.state), -1, {
-      keepHiddenAfterWin: true, piles: room.state.phase === 'bidding' ? ['bottomCards'] : []
-    }), bidMode: room.state.bidMode, calledPlayers: room.state.calledPlayers,
-      passedCall: room.state.passedCall, robAttempts: room.state.robAttempts,
-      landlordCandidate: room.state.landlordCandidate, scores: room.state.scores,
-      revision: room.revision, paused: this.paused(room) };
+    return { ...match.publicBoard(room.state), revision: room.revision, paused: this.paused(room) };
   }
   watchMessage(ws, room, type = 'room_watched') {
     this.send(ws, this.roomMessage(room, { type, roomId: room.id, game: 'doudizhu',
-      spectator: true, playerIndex: -1, yourTurn: false, state: this.spectatorView(room) }));
+      spectator: true, playerIndex: -1, yourTurn: false, state: this.spectatorView(room),
+      canCloseEmpty: room.opener === ws,
+      ...(type === 'room_created' && room.opener === ws ? {openingToken:room.opening.token} : {}) }));
   }
   broadcastWatchers(room, type = 'game_state', extra = {}) {
     for (const ws of this.sockets) if (ws.watchRoomId === room.id && ws.readyState === 1 && !ws.revoked) {
@@ -137,9 +209,13 @@ class Tables {
   broadcast(room, type = 'room_update', extra = {}) {
     for (const [ws,p] of room.players) if (online(ws,p)) this.send(ws, this.roomMessage(room, {type, ...extra}));
     this.broadcastWatchers(room, type, extra);
+    this.publishDirectory();
   }
   broadcastState(room, type = 'game_state') {
     this.broadcastWatchers(room, type);
+    if (type === 'game_started' || finished(room) || room.state.phase === 'roundEnd' || room.state.actions?.length === 0) {
+      this.publishDirectory();
+    }
     for (const [ws,p] of room.players) if (online(ws,p)) {
       const state = this.view(room,p.index);
       this.send(ws, this.roomMessage(room, { type, state, match: null, yourTurn: !this.paused(room) && !finished(room) && ['bidding','playing'].includes(state.phase) && state.currentPlayer === p.index }));
@@ -164,7 +240,11 @@ class Tables {
       identity = typeof data.identityToken === 'string' && this.identities.get(data.identityToken);
       if (!identity) return this.error(ws,'IDENTITY_INVALID','登录已失效，请手动重新登录。');
     } else {
-      const name = normalizeName(data.name);
+      let name = normalizeName(data.name);
+      if (data.guest === true) {
+        do { name = '牌友' + crypto.randomBytes(3).toString('hex').toUpperCase(); }
+        while (this.byName.has(nameKey(name)));
+      }
       if (!validName(name)) return this.error(ws,'NAME_INVALID','请设置 1–16 个字符的昵称。');
       identity = this.byName.get(nameKey(name)) || { id: crypto.randomUUID(), name, createdAt: Date.now() };
     }
@@ -187,44 +267,122 @@ class Tables {
     this.send(ws,this.roomMessage(room,{type,roomId:room.id,game:'doudizhu',maxPlayers:3,minPlayers:3,playerIndex:p.index,
       state:room.phase === 'playing' ? this.view(room,p.index) : null,match:null,resumeToken:p.resumeToken,identityToken:ws.token,userId:ws.identity.id}));
   }
-  remove(ws,room) {
+  vacate(ws,room) {
     const info = room.players.get(ws);
     ws.roomId = null;
     if (!info) return;
     room.players.delete(ws); room.readyPlayers.delete(info.index); room.votes.clear();
-    if (room.state?.continueVoting?.votes) {
-      room.state.continueVoting.votes[info.index] = null;
-      room.state.continueVoting.continueYesVotes = room.state.continueVoting.votes.filter(v=>v==='yes').length;
-      room.state.continueVoting.continueNoVotes = room.state.continueVoting.votes.filter(v=>v==='no').length;
+    clearVote(room.state, info.index);
+  }
+  closeRoom(room, reason, message) {
+    this.disconnectedRooms.delete(room);
+    this.rooms.delete(room.id);
+    for (const ws of room.players.keys()) ws.roomId = null;
+    this.broadcast(room, 'room_dissolved', {
+      reason, scores: room.state?.cumulativeScore || [], message,
+    });
+  }
+  afterDeparture(room, reason) {
+    if (room.players.size === 0) {
+      const message = reason === 'expired' ? '所有玩家都已离线，牌桌已自动关闭。' : '牌桌已关闭。';
+      return this.closeRoom(room, reason, message);
     }
     this.electHost(room);
-    if (room.players.size === 0) {
-      this.broadcastWatchers(room, 'room_dissolved', {message:'牌桌已关闭。'});
-      this.rooms.delete(room.id);
-    }
-    else { this.broadcast(room); if (room.phase === 'playing') this.broadcastState(room); }
+    if (room.phase !== 'playing') room.phase = room.readyPlayers.size ? 'ready' : 'lobby';
+    this.broadcast(room);
+    if (room.phase === 'playing') this.broadcastState(room);
+  }
+  remove(ws, room) {
+    this.vacate(ws, room);
+    this.afterDeparture(room, 'empty');
+  }
+  suspend(now = Date.now()) {
+    // HTTP shutdown may finish before every WebSocket close callback runs.
+    // Record a common cut-off without refreshing seats that were already away.
+    this.transaction(() => {
+      for (const room of this.rooms.values()) {
+        if (room.opening) room.opening.disconnectedAt ??= now;
+        for (const p of room.players.values()) p.disconnectedAt ??= now;
+      }
+    });
   }
   disconnect(ws) {
+    const watched = this.rooms.get(ws.watchRoomId);
     ws.watchRoomId = null;
+    if (watched?.opener === ws) {
+      this.transaction(() => {
+        watched.opener = null;
+        watched.opening.disconnectedAt ??= Date.now();
+        this.disconnectedRooms.add(watched);
+        this.broadcast(watched);
+      });
+      return;
+    }
     const room = this.rooms.get(ws.roomId), info = room?.players.get(ws);
-    if (!info || this.failed) return;
+    if (!info || info.disconnectedAt != null || this.failed) return;
     this.transaction(() => {
-      info.disconnectedAt = Date.now(); room.votes.clear();
+      // A heartbeat can terminate several transports in the same tick. Mark
+      // the whole batch before the first broadcast, without renewing earlier
+      // disconnects. Later close callbacks for this batch become no-ops.
+      const now = Date.now();
+      for (const [socket, player] of room.players) {
+        if (socket === ws || !online(socket, player)) player.disconnectedAt ??= now;
+      }
+      room.votes.clear();
+      this.disconnectedRooms.add(room);
       this.electHost(room);
       this.broadcast(room,'player_left');
       if (room.phase === 'playing') this.broadcastState(room);
     });
   }
   list() {
-    return [...this.rooms.values()].filter(r=>!r.isPrivate).map(r=>({
-      roomId:r.id,game:'doudizhu',gameName:'doudizhu',seats:Array.from({length:3},(_,index)=>{
-        const entry=[...r.players].find(([,p])=>p.index===index);
-        return {index,name:entry?entry[1].name:'',vacant:!entry,online:entry?online(...entry):false};
-      }),playerCount:r.players.size,canJoin:r.players.size<3,paused:this.paused(r),
-      status:r.phase==='playing'?(this.paused(r)?'paused':finished(r)?'finished':'playing'):r.players.size===3?'full':'waiting',
-      humanCount:r.players.size,maxPlayers:3,hostName:r.players.get(r.host)?.name || '',phase:r.phase,createdAt:r.createdAt
-    })).sort((a,b)=>b.createdAt-a.createdAt);
+    return [...this.rooms.values()]
+      .filter(r => !r.isPrivate && (r.opening ? r.opener?.readyState === 1 && !r.opener.revoked
+        : [...r.players].some(([ws, p]) => online(ws, p))))
+      .map(room => directoryEntry(room, this.presence, this.paused(room)))
+      .sort((a,b) => b.createdAt - a.createdAt);
   }
+
+  createTable(options, takeSeat) {
+    let id;
+    do { id = Array.from(crypto.randomBytes(4), b => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b % 32]).join(''); }
+    while (this.rooms.has(id));
+    const room = {
+      id, game:'doudizhu', maxPlayers:3, lang:'zh', phase:'lobby', state:null,
+      options, isPrivate:!!options.isPrivate, createdAt:Date.now(), revision:0,
+      readyPlayers:new Set(), players:new Map(), votes:new Set(), host:null,
+      autoStart:!takeSeat, opener:null,
+    };
+    this.rooms.set(id, room);
+    return room;
+  }
+
+  // Ready is an explicit action by each participant. Rejoining can restore
+  // the last online seat, but it never supplies a missing ready confirmation.
+  startIfReady(room) {
+    if (!room.autoStart || room.phase === 'playing' || room.players.size !== 3) return false;
+    for (const [ws, p] of room.players) {
+      if (!online(ws,p) || !room.readyPlayers.has(p.index)) return false;
+    }
+    this.startMatch(room);
+    return true;
+  }
+
+  startMatch(room) {
+    room.state = match.startMatch(room.options, room.state);
+    room.phase = 'playing';
+    room.revision++;
+  }
+
+  play(room, index, data) {
+    const state = room.state;
+    const error = match.move(state, index, data);
+    if (error) return error;
+    room.revision++;
+    this.broadcastState(room);
+    return null;
+  }
+
   dispatch(ws,msg) {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string') return;
     const {type,requestId} = msg;
@@ -233,6 +391,9 @@ class Tables {
     if (requestId !== undefined && (typeof requestId !== 'string' || requestId.length > 80 || !requestId)) return this.error(ws,'INVALID_MESSAGE','请求编号不正确。');
     if (ws.revoked || (ws.identity && this.identities.get(ws.token) !== ws.identity)) return this.error(ws,'IDENTITY_INVALID','此登录已失效，请手动重新登录。',requestId);
     if (type === 'ping') return this.send(ws,{type:'pong',requestId});
+    if (['identify', 'create_room', 'join_room', 'watch_room', 'subscribe_rooms', 'dissolve_vote'].includes(type)) {
+      this.sweep();
+    }
     const fingerprint = JSON.stringify([type,data]);
     ws.requests ||= new Map();
     if (requestId && ws.requests.has(requestId)) {
@@ -241,7 +402,9 @@ class Tables {
       this.send(ws,previous.result); return;
     }
     ws.lastActionError = null;
-    const persist = mutationTypes.has(type) && !ws.watchRoomId;
+    const persist = (mutationTypes.has(type) && !ws.watchRoomId) ||
+      (type === 'watch_room' && !!data.openingToken) ||
+      (type === 'leave_room' && this.rooms.get(ws.watchRoomId)?.opener === ws);
     this.transaction(()=>{
       this.handle(ws,type,data);
       if (requestId) {
@@ -255,18 +418,39 @@ class Tables {
     },persist);
   }
   handle(ws,type,data) {
-    // Watching uses an anonymous, read-only connection: no identity takeover,
-    // seat allocation, ready vote or checkpoint write is needed.
+    if (type === 'subscribe_rooms') {
+      ws.directory = true;
+      return this.send(ws, { type: 'room_list', rooms: this.list() });
+    }
+    // Watching never needs a player identity. Only the original opener can
+    // restore or release a reservation, and only before the first admission.
     if (type === 'watch_room') {
       if (ws.roomId || this.seat(ws.identity)) return this.error(ws,'ACTIVE_ROOM','请使用独立观战页面，不要中断当前座位。');
       const id = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
       const watched = this.rooms.get(id);
       if (!watched) return this.error(ws,'ROOM_NOT_FOUND','房间不存在。');
+      if (ws.watchRoomId !== id && this.rooms.get(ws.watchRoomId)?.opener === ws) {
+        return this.error(ws,'ACTIVE_ROOM','请先关闭当前空桌。');
+      }
       ws.watchRoomId = id;
+      if (watched.opening && watched.opening.token === data.openingToken) {
+        // A reload can arrive before the old socket has actually closed.
+        // Only the latest connection may close this still-empty table.
+        watched.opener = ws;
+        watched.opening.disconnectedAt = null;
+        this.disconnectedRooms.delete(watched);
+        this.watchMessage(ws, watched);
+        return this.broadcast(watched);
+      }
       return this.watchMessage(ws, watched);
     }
     if (ws.watchRoomId) {
-      if (type === 'leave_room') { ws.watchRoomId = null; this.send(ws,{type:'left_room'}); return; }
+      if (type === 'leave_room') {
+        const watched = this.rooms.get(ws.watchRoomId);
+        ws.watchRoomId = null;
+        if (watched?.opener === ws) this.closeRoom(watched, 'empty', '开桌者已关闭空桌。');
+        return this.send(ws, {type:'left_room'});
+      }
       if (type === 'get_state') {
         const watched = this.rooms.get(ws.watchRoomId);
         if (watched) return this.watchMessage(ws, watched);
@@ -274,16 +458,43 @@ class Tables {
       }
       return this.error(ws,'SPECTATOR_READ_ONLY','观战模式不能参与牌局操作。');
     }
+    const fail = (code,message) => this.error(ws,code,message);
+    let options;
+    if (type === 'create_room') {
+      if (data.game !== 'doudizhu') return fail('INVALID_GAME','无效的游戏类型');
+      options = tableOptions(data);
+      if (!options) return fail('OPTION_INVALID','请检查局数、叫牌方式和牌桌设置。');
+      if (!data.takeSeat) {
+        if (ws.roomId || this.seat(ws.identity)) return fail('ACTIVE_ROOM','请先离开当前牌桌。');
+        const empty = this.createTable(options, false);
+        empty.opening = {token:freshToken(), disconnectedAt:null};
+        empty.opener = ws;
+        ws.watchRoomId = empty.id;
+        this.watchMessage(ws, empty, 'room_created');
+        return this.publishDirectory();
+      }
+    }
+    if (type === 'join_room' && data.resumeOnly) {
+      // Check before rotating a token. An expired seat must not consume a
+      // still-valid identity or silently claim a fresh vacancy.
+      const identity = ws.identity || this.identities.get(data.identityToken);
+      if (!identity) return this.error(ws, 'IDENTITY_INVALID', '登录已失效，请重新登录。');
+      const saved = this.seat(identity);
+      if (!saved || saved.room.id !== data.roomId || (data.resumeToken && saved.info.resumeToken !== data.resumeToken)) {
+        return this.error(ws, 'SEAT_EXPIRED', '原座位已释放，请从大厅重新入座。');
+      }
+    }
     if (['identify','create_room','join_room'].includes(type)) { if (!this.identify(ws,data)) return; }
     else if (!ws.identity) return this.error(ws,'IDENTITY_REQUIRED','请先登录。');
     let room = this.rooms.get(ws.roomId);
     if (room && !room.players.has(ws)) room = null;
-    const fail = (code,message) => this.error(ws,code,message);
     if (type === 'identify') return this.identified(ws);
     if (type === 'logout') {
       const identity = ws.identity;
       this.identities.delete(ws.token); this.identities.set(freshToken(),identity);
-      // Preserve the nickname and any occupied seat, but revoke this bearer token.
+      // Signing out is an explicit departure, unlike a lost connection.
+      const seat = this.seat(identity);
+      if (seat) this.remove(seat.ws, seat.room);
       ws.revoked = true;
       this.send(ws,{type:'logged_out'});
       // Flush the correlated result before beginning the closing handshake.
@@ -299,30 +510,23 @@ class Tables {
       if(seat){seat.info.name=name;this.broadcast(seat.room);}
       return this.identified(ws);
     }
-    if (['add_bot','remove_bot','kick_player','swap_seat','release_seat'].includes(type)) return fail('ACTION_DISABLED','此牌桌不支持机器人、踢人或自动释放座位。');
+
     if (type === 'create_room' || type === 'join_room') {
       const seat = this.seat(ws.identity);
       const id = typeof data.roomId === 'string' ? data.roomId.trim().toUpperCase() : '';
       if (seat && (type === 'create_room' || id !== seat.room.id)) return fail('ACTIVE_ROOM','你仍在另一张牌桌，请先返回并离桌。');
-      if(type === 'create_room') {
-        if(data.game !== 'doudizhu') return fail('INVALID_GAME','无效的游戏类型');
-        const options={bidMode:'score',playTimeLimit:0,totalRounds:3};
-        if(data.options != null && (typeof data.options !== 'object' || Array.isArray(data.options))) return fail('OPTION_INVALID','房间设置不正确。');
-        if(data.options){
-          const rounds=data.options.totalRounds ?? data.options.maxRounds;
-          if(rounds !== undefined && (!Number.isInteger(rounds)||rounds<1||rounds>30))return fail('OPTION_INVALID','局数必须是 1–30。');
-          if(rounds !== undefined) options.totalRounds=rounds;
-          if(data.options.bidMode !== undefined && !['score','rob'].includes(data.options.bidMode))return fail('OPTION_INVALID','叫地主方式不正确。');
-          if(data.options.bidMode)options.bidMode=data.options.bidMode;
-        }
-        let id;
-        do { id=Array.from(crypto.randomBytes(4),b=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b%31]).join(''); } while(this.rooms.has(id));
-        room={id,game:'doudizhu',maxPlayers:3,lang:'zh',phase:'lobby',state:null,options,isPrivate:false,createdAt:Date.now(),revision:0,readyPlayers:new Set(),players:new Map(),votes:new Set(),host:ws};
-        this.rooms.set(id,room);
+      if (type === 'create_room') {
+        room = this.createTable(options, true);
       } else {
         room=this.rooms.get(id);
         if(!room)return fail('ROOM_NOT_FOUND','房间不存在。');
-        if(!seat && room.players.size>=3)return fail('GAME_STARTED','牌桌已满。');
+        if (!seat && room.phase === 'playing' && finished(room)) return fail('GAME_OVER', '本桌已结束，请等待房主返回准备区。');
+        if(!seat && room.players.size>=3)return fail('GAME_STARTED','牌桌已满，可以选择观战。');
+        // Web clients ask to confirm inheriting an in-progress hand, even
+        // when entering by code or when the directory changed after a click.
+        if (!seat && room.phase === 'playing' && data.acceptVacancy === false) {
+          return fail('CONFIRM_VACANCY', '本桌已开局，请确认是否接手空位的手牌和积分。');
+        }
       }
       const old=this.seat(ws.identity);
       let info;
@@ -330,16 +534,29 @@ class Tables {
         info=old.info;room.players.delete(old.ws);if(room.host===old.ws)room.host=ws;
         info.disconnectedAt=null;info.name=ws.identity.name;
       }else{
-        const occupied=new Set([...room.players.values()].map(p=>p.index));
-        const index=[0,1,2].find(i=>!occupied.has(i));
+        const index=[0,1,2].find(i=>vacant(room,i));
         info={index,name:ws.identity.name,identityId:ws.identity.id,avatar:'😊',resumeToken:crypto.randomUUID(),disconnectedAt:null};
       }
+      // First admission permanently retires the empty-table lease. From
+      // here on only player seats, never spectators, determine table life.
+      if (room.opening) {
+        delete room.opening;
+        room.opener = null;
+        this.disconnectedRooms.delete(room);
+      }
       room.players.set(ws,info);ws.roomId=room.id;room.votes.clear();this.electHost(room);
+      const started = this.startIfReady(room);
       this.joinMessage(ws,room,type==='create_room'?'room_created':'room_joined');
+      if (started) return this.broadcastState(room, 'game_started');
       this.broadcast(room);if(room.phase==='playing')this.broadcastState(room);
       return;
     }
-    if (type==='leave_room') { if(room)this.remove(ws,room);this.send(ws,{type:'left_room'});return; }
+    if (type==='leave_room') {
+      const seat = this.seat(ws.identity);
+      if (seat) this.remove(seat.ws, seat.room);
+      this.send(ws, {type:'left_room'});
+      return;
+    }
     if (!room) return fail('NOT_IN_ROOM','请先入座。');
     const info=room.players.get(ws);
     if (type==='get_state') return this.joinMessage(ws,room,'room_joined');
@@ -347,7 +564,9 @@ class Tables {
       if(room.phase==='playing')return fail('GAME_STARTED','牌局已开始。');
       const ready=typeof data.ready==='boolean'?data.ready:!room.readyPlayers.has(info.index);
       if(ready)room.readyPlayers.add(info.index);else room.readyPlayers.delete(info.index);
-      room.phase=room.readyPlayers.size?'ready':'lobby';return this.broadcast(room);
+      room.phase=room.readyPlayers.size?'ready':'lobby';
+      if (this.startIfReady(room)) return this.broadcastState(room, 'game_started');
+      return this.broadcast(room);
     }
     if (type==='set_avatar') {
       const avatar=typeof data.avatar==='string'?data.avatar.replace(/[<>&"'`\u0000-\u001f\u007f]/g,'').trim():'';
@@ -366,44 +585,58 @@ class Tables {
       else return fail('OPTION_INVALID','不支持的设置。');
       return this.broadcast(room);
     }
+    // A previous game's score remains on the table in the waiting room.
+    // Only the actual result screen can authorize a rematch.
+    if (type === 'game_restart' || type === 'request_restart') {
+      if (room.phase !== 'playing') return fail('READY_REQUIRED','已回到准备区，请等待玩家准备。');
+      if (!finished(room)) return fail('GAME_IN_PROGRESS','牌局尚未结束，不能重新发牌。');
+      if (type === 'request_restart') {
+        if (room.host && room.host !== ws) this.send(room.host, {type:'restart_requested',by:info.name});
+        return;
+      }
+    }
     if (type==='start_game' || type==='game_restart') {
       if(room.host!==ws)return fail('HOST_ONLY','只有房主可以开始。');
       if(type==='start_game' && room.phase==='playing')return fail('GAME_STARTED','牌局已开始。');
-      if(type==='game_restart' && !finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束，不能重新发牌。');
       if(room.players.size!==3)return fail('PLAYERS_REQUIRED','需要三位玩家入座。');
       if([...room.players].some(([w,p])=>!online(w,p)))return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
-      if(type==='start_game' && [...room.players.values()].some(p=>!room.readyPlayers.has(p.index)))return fail('READY_REQUIRED','请等待所有玩家准备。');
-      // A new match on the same table keeps its accumulated score and round history.
-      const previous=room.state;
-      room.state=game.createState();room.state._options={...room.options};room.state._playerCount=3;room.state._realPlayerCount=3;room.state._hasBots=false;room.state._lang='zh';
-      game.initGame(room.state,3);
-      if(previous?.cumulativeScore){room.state.cumulativeScore=previous.cumulativeScore.slice();room.state.roundHistory=(previous.roundHistory||[]).slice();}
-      room.phase='playing';room.revision++;return this.broadcastState(room,'game_started');
-    }
-    if(type==='request_restart'){
-      if(room.host && room.host!==ws)this.send(room.host,{type:'restart_requested',by:info.name});
-      return;
+      if (type === 'start_game') {
+        const unready = [...room.players.values()].some(p =>
+          !room.readyPlayers.has(p.index) && !(p === info && data.ready === true));
+        if (unready) return fail('READY_REQUIRED','请等待所有玩家准备。');
+        room.readyPlayers.add(info.index);
+      }
+      this.startMatch(room);
+      return this.broadcastState(room, 'game_started');
     }
     if(type==='return_to_room'){
-      if(room.phase==='playing' && !finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束。');
+      if(room.phase!=='playing')return; // A second return must not clear fresh ready confirmations.
+      if(!finished(room))return fail('GAME_IN_PROGRESS','牌局尚未结束。');
       room.phase='lobby';room.readyPlayers.clear();return this.broadcast(room);
     }
     if(type==='game_move'){
       if(room.phase!=='playing' || !room.state)return fail('game_not_playing','牌局尚未开始。');
       if(this.paused(room))return fail('GAME_PAUSED','牌局已暂停，请等待三位玩家入座并在线。');
+      // The standalone rules library accepts an empty bid for legacy simulations.
+      // A table always needs an explicit action from its occupant.
+      if (!Object.keys(data).length) return fail('g_invalid_action','请明确选择叫牌、出牌或跳过。');
+      // Finished tables remain readable, but cannot start another round with
+      // a vacancy or a disconnected player, even via a pending extension vote.
+      if (data.action === 'continue_vote' && finished(room)) {
+        if (room.players.size !== 3) return fail('PLAYERS_REQUIRED','座位未满，请返回准备区。');
+        if ([...room.players].some(([socket,p]) => !online(socket,p))) return fail('PLAYERS_OFFLINE','请等待所有玩家在线。');
+      }
       if(data.expectedRevision!==undefined && data.expectedRevision!==room.revision){this.broadcastState(room);return fail('STALE_STATE','牌局已更新，请按最新状态重试。');}
-      const error=game.handleMove(data,room.state,info.index);
-      if(error)return fail(error);
-      room.revision++;return this.broadcastState(room);
+      const error = this.play(room, info.index, data);
+      if (error) return fail(error);
+      return;
     }
     if(type==='dissolve_vote'){
       if(!this.dissolution(room).eligible)return fail('DISSOLVE_UNAVAILABLE','需要一位玩家离线至少 120 秒，另两位在线共同同意。');
       if(data.agree===true)room.votes.add(info.index);else room.votes.delete(info.index);
       const voters=[...room.players].filter(([w,p])=>online(w,p)).map(([,p])=>p.index);
       if(voters.every(index=>room.votes.has(index))){
-        this.broadcast(room,'room_dissolved',{reason:'offline_vote',scores:room.state?.cumulativeScore || [],message:'两位在线玩家同意解散，未完成局不计分。'});
-        for(const client of room.players.keys())client.roomId=null;
-        this.rooms.delete(room.id);
+        this.closeRoom(room, 'offline_vote', '两位在线玩家同意解散，未完成局不计分。');
       }else this.broadcast(room);
       return;
     }

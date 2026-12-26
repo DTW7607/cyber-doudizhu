@@ -4,7 +4,7 @@ const fs=require('node:fs');const path=require('node:path');const {JSDOM}=requir
 function fixture(){
  const d=new JSDOM('<html><head></head><body><div id="root"></div></body></html>',{url:'http://localhost',runScripts:'outside-only'}),w=d.window;
  w._t=k=>k;w._tf=(k,v)=>k+v;w.showToast=()=>{};w.escHtml=s=>String(s).replace(/[&<>"']/g,'');w.gamePlayers=[{name:'A'},{name:'B'},{name:'C'}];w.sessionStorage.setItem('playerIndex','0');w.moves=[];w.makeGameMove=m=>w.moves.push(m);w.requestAnimationFrame=()=>{};
- for(const f of ['public/js/ui/cards.js','public/js/renderers/doudizhu.js'])w.eval(fs.readFileSync(path.join(__dirname,'..',f),'utf8'));
+ for(const f of ['public/js/ddz-ui.js','public/js/ddz-rules.js','public/js/ddz-hand.js','public/js/ui/cards.js','public/js/renderers/doudizhu.js'])w.eval(fs.readFileSync(path.join(__dirname,'..',f),'utf8'));
  const r=w.gameRenderers.get('doudizhu'),root=w.document.getElementById('root');r.init(root);
  const s={phase:'playing',currentRound:1,totalRounds:3,currentPlayer:1,landlord:0,gameMultiplier:1,hands:[[{id:'3s',rank:'3',suit:'s'},{id:'Kh',rank:'K',suit:'h'},{id:'Ks',rank:'K',suit:'s'},{id:'BJ',rank:'大王'},{id:'2s',rank:'2',suit:'s'}],Array(17).fill(null),Array(17).fill(null)],bottomCards:[],cumulativeScore:[0,0,0]};
  const draw=()=>{w._ddzState=s;r.render(s,root,0,null)};draw();
@@ -47,14 +47,18 @@ test('touch primary drag works, non-primary contact is ignored, busy play cannot
  pointer(f.w,f.hand,'pointermove',150,130,{pointerType:'touch',isPrimary:false,pointerId:2});
  assert.equal(f.selected().length,3,'secondary contact cannot replace the primary gesture');
  pointer(f.w,f.hand,'pointerup',75,130,{pointerType:'touch'});
- f.s.currentPlayer=0;f.draw();f.w._gnMoveBusy=true;f.w._ddzPlay();assert.equal(f.w.moves.length,0);
+ f.s.currentPlayer=0;f.draw();
+ f.w._ddzPlay();assert.equal(f.w.moves.length,0,'three different singles are invalid even when not busy');
+ assert.match(f.w.document.getElementById('ddzPrompt').textContent,/牌型不成立/);
+ f.w._ddzToggleCard('2s');f.w._ddzToggleCard('BJ');assert.deepEqual(f.selected(),['Kh']);
+ f.w._gnMoveBusy=true;f.w._ddzPlay();assert.equal(f.w.moves.length,0);
  f.w._gnMoveBusy=false;f.w._ddzPlay();assert.equal(f.w.moves.length,1);
  f.w._gnMoveBusy=true;f.w._ddzPlay();assert.equal(f.w.moves.length,1,'pending move rejects repeat send');
  }finally{f.d.window.close()}
 });
 
 test('paused table keeps editable cards but cannot play; opponent scores and turn clock are explicit',()=>{
- const f=fixture();try{f.s.cumulativeScore=[4,-7,3];f.draw();assert.deepEqual(Array.from(f.w.document.querySelectorAll('.ddz-seat-score b'),x=>x.textContent),['-7','3']);assert.equal(f.w.document.querySelector('.ddz-turn-clock').dataset.playerIndex,'1');
+ const f=fixture();try{f.s.cumulativeScore=[4,-7,3];f.draw();assert.deepEqual(Array.from(f.w.document.querySelectorAll('.ddz-seat-score b'),x=>x.textContent),['-7','+3']);assert.equal(f.w.document.querySelector('.ddz-turn-clock').dataset.playerIndex,'1');
  f.s.currentPlayer=0;f.s.paused=true;f.draw();f.w._ddzToggleCard('Kh');f.w._ddzPlay();f.w._ddzPass();assert.equal(f.w.moves.length,0);assert.ok(f.w.document.querySelector('.ddz-pause-banner'));assert.equal(f.w.document.querySelector('.ddz-turn-clock'),null);
  }finally{f.d.window.close()}
 });
@@ -75,4 +79,39 @@ test('suspended old tab without a replacement event cannot borrow a newer login 
   w.eval(code);assert.equal(w.GNSession.getIdentity(),'original-token','reload uses its own stale token, which the server rejects');
   w.GNSession.invalidateIdentity('original-token');assert.equal(w.localStorage.getItem('gn_identity'),'new-login-token');assert.equal(JSON.parse(w.localStorage.getItem('gn_session')).roomId,'NEW');assert.equal(w.GNSession.getIdentity(),'');
  }finally{w.close();}
+});
+
+test('unbeatable play offers one explicit pass without sending automatically', () => {
+ const f = fixture();
+ try {
+  f.s.currentPlayer = 0;
+  f.s.lastPlay = {player:2, play:{type:'rocket', rank:15}, cards:[{id:'SJ',rank:'小王'},{id:'BJ',rank:'大王'}]};
+  f.s.hands[0] = f.s.hands[0].filter(c => c.id !== 'BJ');
+  f.draw();
+  assert.equal(f.w.moves.length, 0);
+  const actions = f.w.document.getElementById('ddzActions');
+  assert.equal(actions.querySelectorAll('button').length, 1);
+  assert.equal(actions.querySelector('button').textContent, '不出');
+  assert.match(f.w.document.getElementById('ddzPrompt').textContent, /王炸最大/);
+  actions.querySelector('button').click();
+  assert.equal(f.w.moves[0].pass, true);
+ } finally {f.d.window.close()}
+});
+
+test('at settlement, extension and rematch require all three seats, but leaving stays available', () => {
+  const f = fixture();
+  try {
+    const button = key => f.w.document.querySelector('[data-action="' + key + '"]');
+    f.s.phase = 'over';
+    f.s.totalRounds = f.s.currentRound;
+    f.draw();
+    assert.ok(button('yes') && button('again'));
+    for (const status of [{ online:false }, { vacant:true }]) {
+      f.w.gamePlayers[1] = { name:'B', ...status };
+      f.draw();
+      assert.equal(button('yes'), null);
+      assert.equal(button('again'), null);
+      assert.ok(button('leave') && button('waiting'));
+    }
+  } finally { f.d.window.close(); }
 });
